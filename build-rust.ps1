@@ -20,7 +20,10 @@ if (-not (Test-Path $cargo)) { throw "No encontre Rust (cargo). Instalalo con el
 Write-Host "Armando MacDock Rust (la primera vez tarda un par de minutos)..."
 Push-Location $proj
 try {
+    # cargo escribe su avance como "error" de consola; que PowerShell no lo tome como falla
+    $ErrorActionPreference = "Continue"
     & $cargo build --release
+    $ErrorActionPreference = "Stop"
     if ($LASTEXITCODE -ne 0) { throw "No se pudo armar. Copia el error de arriba y mandamelo." }
 } finally { Pop-Location }
 
