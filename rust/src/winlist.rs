@@ -1,0 +1,99 @@
+// Las ventanas de apps abiertas (las que saldrian en la barra de tareas), agrupadas por programa.
+
+use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, IsWindowVisible,
+    IsZoomed, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+};
+
+use crate::util::{from_wide, my_pid, process_path, window_pid};
+
+pub struct AppWindow {
+    pub hwnd: HWND,
+    pub exe: String, // ruta completa en minusculas
+}
+
+fn class_name(h: HWND) -> String {
+    let mut buf = [0u16; 128];
+    let n = unsafe { GetClassNameW(h, buf.as_mut_ptr(), buf.len() as i32) };
+    from_wide(&buf[..n.max(0) as usize])
+}
+
+fn cloaked(h: HWND) -> bool {
+    let mut v: u32 = 0;
+    unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED as u32, &mut v as *mut u32 as *mut _, 4) == 0 && v != 0 }
+}
+
+/// ¿es una ventana "de app" (de las que van en la barra de tareas)?
+pub fn is_app_window(h: HWND) -> bool {
+    unsafe {
+        if IsWindowVisible(h) == 0 || cloaked(h) {
+            return false;
+        }
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        let owner = GetWindow(h, GW_OWNER);
+        if ex & WS_EX_APPWINDOW == 0 && (ex & WS_EX_TOOLWINDOW != 0 || ex & WS_EX_NOACTIVATE != 0 || !owner.is_null()) {
+            return false;
+        }
+        if GetWindowTextLengthW(h) == 0 {
+            return false;
+        }
+        let cls = class_name(h);
+        !matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow")
+    }
+}
+
+struct Collect {
+    out: Vec<AppWindow>,
+    me: u32,
+}
+
+unsafe extern "system" fn enum_cb(h: HWND, l: LPARAM) -> BOOL {
+    let c = &mut *(l as *mut Collect);
+    if is_app_window(h) {
+        let pid = window_pid(h);
+        if pid != c.me {
+            let exe = process_path(pid).to_lowercase();
+            if !exe.is_empty() {
+                c.out.push(AppWindow { hwnd: h, exe });
+            }
+        }
+    }
+    1
+}
+
+pub fn app_windows() -> Vec<AppWindow> {
+    let mut c = Collect { out: Vec::new(), me: my_pid() };
+    unsafe { EnumWindows(Some(enum_cb), &mut c as *mut Collect as LPARAM) };
+    c.out
+}
+
+/// ¿esa ventana ocupa todo su monitor (juego, video o presentacion a pantalla completa)?
+pub fn is_fullscreen(h: HWND) -> bool {
+    if h.is_null() {
+        return false;
+    }
+    unsafe {
+        let cls = class_name(h);
+        if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
+            return false;
+        }
+        let mut r: RECT = std::mem::zeroed();
+        if GetWindowRect(h, &mut r) == 0 {
+            return false;
+        }
+        let mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(mon, &mut mi) == 0 {
+            return false;
+        }
+        let m = mi.rcMonitor;
+        let covers = r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom;
+        // maximizada con barra de titulo = ventana normal, no pantalla completa
+        let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+        covers && !(IsZoomed(h) != 0 && style & WS_CAPTION == WS_CAPTION)
+    }
+}

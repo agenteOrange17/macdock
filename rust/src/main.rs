@@ -1,0 +1,691 @@
+// MacDock en Rust — etapa 1: el dock.
+//
+// Pensado para gastar lo minimo:
+//  - no hay relojes corriendo cuando no pasa nada: Windows nos avisa cuando se abre/cierra una ventana
+//    (y solo entonces se revisa la lista), y la animacion corre solo mientras el mouse esta encima
+//  - un solo programa, sin .NET; el dibujo se hace en memoria y se manda a la pantalla de un jalon
+//
+// Usa las mismas apps ancladas que el MacDock clasico (%LOCALAPPDATA%\MacDock\Apps), y nunca corre al mismo tiempo que el.
+
+#![windows_subsystem = "windows"]
+
+mod icons;
+mod lnk;
+mod render;
+mod taskbar;
+mod util;
+mod winlist;
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use tiny_skia::Pixmap;
+use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
+use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::{CreateMutexW, OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows_sys::Win32::UI::Shell::{
+    SHAppBarMessage, ShellExecuteW, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABN_FULLSCREENAPP, ABE_BOTTOM, APPBARDATA,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use crate::util::{data_dir, wide};
+
+// ---------- medidas (en pixeles "normales"; se multiplican por la escala de la pantalla) ----------
+const ICON: f32 = 48.0;
+const GAP: f32 = 8.0;
+const PAD: f32 = 9.0;
+const MAG: f32 = 1.65; // cuanto crece el icono bajo el mouse
+const DOT: f32 = 6.0;
+
+const TIMER_ANIM: usize = 1;
+const TIMER_REFRESH: usize = 2;
+const TIMER_TASKBAR: usize = 3;
+const WM_APPBAR: u32 = WM_APP + 1;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+#[derive(Clone)]
+enum Pin {
+    None,
+    Lnk(PathBuf),  // acceso directo en la carpeta Apps (compartida con el clasico)
+    Extra(String), // programa anclado desde esta version
+}
+
+struct Item {
+    name: String,
+    launch: String, // lo que se abre al dar clic
+    exe: String,    // programa (minusculas) para reconocer sus ventanas
+    pin: Pin,
+    icon: Option<Pixmap>,
+    windows: Vec<HWND>,
+    scale: f32,
+    target: f32,
+}
+
+struct App {
+    hwnd: HWND,
+    items: Vec<Item>,
+    icon_cache: HashMap<String, Option<Pixmap>>,
+    rects: Vec<(f32, f32, f32, f32)>, // donde quedo dibujado cada icono (para saber a cual le diste clic)
+    mouse: Option<(f32, f32)>,
+    dpi: f32,
+    light: bool,
+    hidden_full: bool,
+    surface: Option<render::Surface>,
+    hooks: Vec<HWINEVENTHOOK>,
+    taskbar_created: u32,
+    animating: bool,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|a| a.try_borrow_mut().ok().and_then(|mut b| b.as_mut().map(f)))
+}
+
+fn main() {
+    // si algo truena, la barra de Windows regresa antes de cerrar
+    std::panic::set_hook(Box::new(|info| {
+        util::log(&format!("error: {}", info));
+        taskbar::restore();
+    }));
+
+    unsafe {
+        // una sola vez
+        let _m = CreateMutexW(std::ptr::null(), 1, wide("MacDockRust.UnaSolaVez").as_ptr());
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return;
+        }
+        // nunca junto con el clasico (se encimarian los dos docks y gastarian el doble)
+        if util::process_running("MacDock.exe") {
+            let r = MessageBoxW(
+                std::ptr::null_mut(),
+                wide("El MacDock clásico está abierto.\n\n¿Cerrarlo y usar MacDock Rust?").as_ptr(),
+                wide("MacDock Rust").as_ptr(),
+                MB_YESNO | MB_ICONQUESTION,
+            );
+            if r != IDYES {
+                return;
+            }
+            kill_classic();
+        }
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+
+        let hinst = GetModuleHandleW(std::ptr::null());
+        let cls = wide("MacDockRustDock");
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinst,
+            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+            lpszClassName: cls.as_ptr(),
+            ..std::mem::zeroed()
+        };
+        RegisterClassExW(&wc);
+        let hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            cls.as_ptr(),
+            wide("MacDock").as_ptr(),
+            WS_POPUP,
+            0, 0, 1, 1,
+            std::ptr::null_mut(), std::ptr::null_mut(), hinst, std::ptr::null(),
+        );
+        if hwnd.is_null() {
+            return;
+        }
+        let dpi = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+        let taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
+        APP.with(|a| {
+            *a.borrow_mut() = Some(App {
+                hwnd, items: Vec::new(), icon_cache: HashMap::new(), rects: Vec::new(), mouse: None, dpi,
+                light: util::light_theme(), hidden_full: false, surface: None, hooks: Vec::new(), taskbar_created, animating: false,
+            })
+        });
+
+        taskbar::hide();
+        register_appbar(hwnd);
+        // Windows avisa cuando una ventana aparece, desaparece, se cierra o cambia la ventana activa
+        let hooks = vec![
+            SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, std::ptr::null_mut(), Some(win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
+            SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, std::ptr::null_mut(), Some(win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
+            SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, std::ptr::null_mut(), Some(win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
+        ];
+        with_app(|a| a.hooks = hooks);
+        SetTimer(hwnd, TIMER_TASKBAR, 2000, None); // la barra de Windows a veces reaparece: cada 2 s se revisa (casi no cuesta)
+
+        rebuild();
+        draw();
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+unsafe fn kill_classic() {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+    let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if snap.is_null() || snap as isize == -1 {
+        return;
+    }
+    let mut e: PROCESSENTRY32W = std::mem::zeroed();
+    e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    if Process32FirstW(snap, &mut e) != 0 {
+        loop {
+            if util::from_wide(&e.szExeFile).eq_ignore_ascii_case("MacDock.exe") {
+                let h = OpenProcess(PROCESS_TERMINATE, 0, e.th32ProcessID);
+                if !h.is_null() {
+                    TerminateProcess(h, 0);
+                    CloseHandle(h);
+                }
+            }
+            if Process32NextW(snap, &mut e) == 0 {
+                break;
+            }
+        }
+    }
+    CloseHandle(snap);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+}
+
+// ---------- apps del dock ----------
+
+fn pins_file() -> PathBuf {
+    data_dir().join("rust-ancladas.txt")
+}
+
+fn load_pins() -> Vec<Item> {
+    let mut out = Vec::new();
+    let apps = data_dir().join("Apps");
+    let order: Vec<String> = std::fs::read_to_string(data_dir().join("order.txt"))
+        .map(|s| s.lines().map(|l| l.trim().to_lowercase()).collect())
+        .unwrap_or_default();
+    let mut lnks: Vec<PathBuf> = std::fs::read_dir(&apps)
+        .map(|r| r.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().map(|x| x.eq_ignore_ascii_case("lnk")).unwrap_or(false)).collect())
+        .unwrap_or_default();
+    lnks.sort_by_key(|p| {
+        let n = p.file_name().map(|f| f.to_string_lossy().to_lowercase()).unwrap_or_default();
+        (order.iter().position(|o| *o == n).unwrap_or(10_000), n)
+    });
+    for p in lnks {
+        let target = lnk::target(&p).to_lowercase();
+        let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        out.push(Item { name, launch: p.to_string_lossy().into_owned(), exe: target, pin: Pin::Lnk(p), icon: None, windows: Vec::new(), scale: 1.0, target: 1.0 });
+    }
+    if let Ok(s) = std::fs::read_to_string(pins_file()) {
+        for l in s.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let exe = l.to_lowercase();
+            if out.iter().any(|i| i.exe == exe) {
+                continue;
+            }
+            let name = std::path::Path::new(l).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            out.push(Item { name, launch: l.to_string(), exe, pin: Pin::Extra(l.to_string()), icon: None, windows: Vec::new(), scale: 1.0, target: 1.0 });
+        }
+    }
+    out
+}
+
+/// vuelve a armar la lista: ancladas + abiertas (conservando la animacion de las que ya estaban)
+fn rebuild() {
+    let wins = winlist::app_windows();
+    with_app(|a| {
+        let old: HashMap<String, f32> = a.items.iter().map(|i| (i.launch.clone(), i.scale)).collect();
+        let mut items = load_pins();
+        for w in &wins {
+            if let Some(it) = items.iter_mut().find(|i| !i.exe.is_empty() && i.exe == w.exe) {
+                it.windows.push(w.hwnd);
+            } else {
+                let name = std::path::Path::new(&w.exe).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                items.push(Item { name, launch: w.exe.clone(), exe: w.exe.clone(), pin: Pin::None, icon: None, windows: vec![w.hwnd], scale: 1.0, target: 1.0 });
+            }
+        }
+        for it in items.iter_mut() {
+            if let Some(&s) = old.get(&it.launch) {
+                it.scale = s;
+            }
+            let cache = a.icon_cache.entry(it.launch.clone()).or_insert_with(|| icons::load(&it.launch).map(icons::trim));
+            it.icon = cache.clone();
+        }
+        // soltar iconos de apps que ya no estan (para no ir juntando memoria)
+        let keep: std::collections::HashSet<String> = items.iter().map(|i| i.launch.clone()).collect();
+        a.icon_cache.retain(|k, _| keep.contains(k));
+        a.items = items;
+    });
+}
+
+// ---------- dibujo ----------
+
+fn monitor_rect() -> RECT {
+    unsafe {
+        let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        GetMonitorInfoW(mon, &mut mi);
+        mi.rcMonitor
+    }
+}
+
+fn dock_height(dpi: f32) -> f32 {
+    (ICON + PAD * 2.0 + DOT) * dpi
+}
+
+fn window_height(dpi: f32) -> f32 {
+    (ICON * MAG + PAD * 2.0 + DOT + 6.0) * dpi
+}
+
+fn draw() {
+    with_app(|a| {
+        let m = monitor_rect();
+        let (w, h) = ((m.right - m.left) as u32, window_height(a.dpi).ceil() as u32);
+        let y = m.bottom - h as i32;
+        let s = a.dpi;
+        // lugares de los iconos, con su tamaño actual (la lupa los agranda)
+        let n = a.items.len();
+        let sep_at = a.items.iter().position(|i| matches!(i.pin, Pin::None));
+        let sizes: Vec<f32> = a.items.iter().map(|i| ICON * s * i.scale).collect();
+        let sep_w = if sep_at.is_some() && sep_at != Some(0) { GAP * s * 2.0 } else { 0.0 };
+        let total: f32 = sizes.iter().sum::<f32>() + GAP * s * (n.saturating_sub(1)) as f32 + sep_w;
+        let mut x = w as f32 / 2.0 - total / 2.0;
+        let base = h as f32 - PAD * s - DOT * s; // donde se apoyan los iconos
+        let mut rects = Vec::with_capacity(n);
+        let mut sep_x = None;
+        for (i, sz) in sizes.iter().enumerate() {
+            if Some(i) == sep_at && i > 0 {
+                // la rayita va a la mitad entre las ancladas y las que solo estan abiertas
+                sep_x = Some(x + (sep_w - GAP * s) / 2.0);
+                x += sep_w;
+            }
+            rects.push((x, base - sz, *sz, *sz));
+            x += sz + GAP * s;
+        }
+        let bg = (
+            w as f32 / 2.0 - total / 2.0 - PAD * s,
+            h as f32 - dock_height(s),
+            total + PAD * s * 2.0,
+            dock_height(s),
+        );
+        let surf = a.surface.get_or_insert_with(|| render::Surface::new(w, h));
+        if surf.width() != w || surf.height() != h {
+            *surf = render::Surface::new(w, h);
+        }
+        let fg = unsafe { GetForegroundWindow() };
+        let frame = render::Frame {
+            light: a.light,
+            scale: s,
+            background: bg,
+            separator: sep_x.map(|x| (x, bg.1 + PAD * s, bg.3 - PAD * s * 2.0)),
+            icons: a.items.iter().zip(rects.iter()).map(|(it, r)| render::IconDraw {
+                rect: *r,
+                pixmap: it.icon.as_ref(),
+                running: !it.windows.is_empty(),
+                active: it.windows.contains(&fg),
+                dot_y: base + DOT * s * 0.55,
+            }).collect(),
+        };
+        surf.paint(&frame);
+        surf.show(a.hwnd, m.left, y);
+        a.rects = rects;
+    });
+}
+
+// ---------- lupa ----------
+
+fn update_targets() {
+    with_app(|a| {
+        let s = a.dpi;
+        let Some((mx, my)) = a.mouse else {
+            for it in a.items.iter_mut() { it.target = 1.0; }
+            return;
+        };
+        let m = monitor_rect();
+        let h = window_height(s);
+        let in_zone = my > h - dock_height(s) - ICON * s * (MAG - 1.0);
+        // centros sin lupa (asi la lupa no "persigue" al mouse)
+        let n = a.items.len() as f32;
+        let sep_at = a.items.iter().position(|i| matches!(i.pin, Pin::None)).filter(|&i| i > 0);
+        let sep_w = if sep_at.is_some() { GAP * s * 2.0 } else { 0.0 };
+        let total = ICON * s * n + GAP * s * (n - 1.0).max(0.0) + sep_w;
+        let start = (m.right - m.left) as f32 / 2.0 - total / 2.0;
+        for (i, it) in a.items.iter_mut().enumerate() {
+            let extra = if sep_at.map(|p| i >= p).unwrap_or(false) { sep_w } else { 0.0 };
+            let c = start + extra + (ICON * s + GAP * s) * i as f32 + ICON * s / 2.0;
+            let d = (mx - c).abs() / (ICON * s);
+            it.target = if in_zone { 1.0 + (MAG - 1.0) * (-(d * d) / (2.0 * 1.15 * 1.15)).exp() } else { 1.0 };
+        }
+    });
+}
+
+/// un paso de animacion; devuelve si todavia falta moverse
+fn step() -> bool {
+    with_app(|a| {
+        let mut moving = false;
+        for it in a.items.iter_mut() {
+            let d = it.target - it.scale;
+            if d.abs() > 0.004 {
+                it.scale += d * 0.35;
+                moving = true;
+            } else {
+                it.scale = it.target;
+            }
+        }
+        moving
+    })
+    .unwrap_or(false)
+}
+
+fn start_anim(hwnd: HWND) {
+    let need = with_app(|a| {
+        if a.animating { false } else { a.animating = true; true }
+    }).unwrap_or(false);
+    if need {
+        unsafe { SetTimer(hwnd, TIMER_ANIM, 15, None) };
+    }
+}
+
+fn hit(x: f32, y: f32) -> Option<usize> {
+    with_app(|a| a.rects.iter().position(|r| x >= r.0 - 4.0 && x <= r.0 + r.2 + 4.0 && y >= r.1 && y <= r.1 + r.3 + DOT * a.dpi * 2.0)).flatten()
+}
+
+// ---------- acciones ----------
+
+fn activate(i: usize) {
+    let info = with_app(|a| a.items.get(i).map(|it| (it.windows.clone(), it.launch.clone()))).flatten();
+    let Some((wins, launch)) = info else { return };
+    unsafe {
+        if wins.is_empty() {
+            ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), wide(&launch).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+            return;
+        }
+        let fg = GetForegroundWindow();
+        if wins.contains(&fg) {
+            ShowWindow(fg, SW_MINIMIZE); // ya estaba al frente: se minimiza
+        } else {
+            let h = wins[0];
+            if IsIconic(h) != 0 {
+                ShowWindow(h, SW_RESTORE);
+            }
+            SwitchToThisWindow(h, 1);
+        }
+    }
+}
+
+fn autostart_on() -> bool {
+    util::reg_get_string(RUN_KEY, "MacDockRust").is_some()
+}
+
+fn set_autostart(on: bool) {
+    if on {
+        let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        util::reg_set_string(RUN_KEY, "MacDockRust", &format!("\"{}\"", exe));
+        // en lugar del clasico (si no, abririan los dos al prender la compu)
+        util::reg_delete(RUN_KEY, "MacDock");
+        let _ = std::fs::write(data_dir().join("no-iniciar-con-windows.txt"), "MacDock Rust abre al iniciar en su lugar");
+    } else {
+        util::reg_delete(RUN_KEY, "MacDockRust");
+    }
+}
+
+/// regresar al clasico: el vuelve a abrir con Windows, este ya no, y se cambia uno por otro ahorita
+fn back_to_classic(hwnd: HWND) {
+    let classic = data_dir().join("MacDock.exe");
+    if !classic.exists() {
+        unsafe {
+            MessageBoxW(hwnd, wide("No encontré el MacDock clásico instalado.\nInstálalo con \"Instalar MacDock.exe\".").as_ptr(), wide("MacDock Rust").as_ptr(), MB_OK | MB_ICONINFORMATION);
+        }
+        return;
+    }
+    let c = classic.to_string_lossy().into_owned();
+    util::reg_delete(RUN_KEY, "MacDockRust");
+    let _ = std::fs::remove_file(data_dir().join("no-iniciar-con-windows.txt"));
+    util::reg_set_string(RUN_KEY, "MacDock", &format!("\"{}\"", c));
+    unsafe {
+        DestroyWindow(hwnd); // primero se regresa la barra y se suelta el espacio
+        ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), wide(&c).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+    }
+}
+
+fn pin(i: usize, on: bool) {
+    let info = with_app(|a| a.items.get(i).map(|it| (it.pin.clone(), it.exe.clone()))).flatten();
+    let Some((p, exe)) = info else { return };
+    if on {
+        let mut list = std::fs::read_to_string(pins_file()).unwrap_or_default();
+        if !list.to_lowercase().lines().any(|l| l.trim() == exe) {
+            list.push_str(&exe);
+            list.push('\n');
+            let _ = std::fs::create_dir_all(data_dir());
+            let _ = std::fs::write(pins_file(), list);
+        }
+    } else {
+        match p {
+            Pin::Lnk(path) => {
+                // no se borra: se guarda aparte por si la quieres de regreso
+                let dir = data_dir().join("Apps").join("quitadas");
+                let _ = std::fs::create_dir_all(&dir);
+                if let Some(name) = path.file_name() {
+                    let _ = std::fs::rename(&path, dir.join(name));
+                }
+            }
+            Pin::Extra(e) => {
+                let list = std::fs::read_to_string(pins_file()).unwrap_or_default();
+                let keep: Vec<&str> = list.lines().filter(|l| !l.trim().eq_ignore_ascii_case(&e)).collect();
+                let _ = std::fs::write(pins_file(), keep.join("\n") + "\n");
+            }
+            Pin::None => {}
+        }
+    }
+    rebuild();
+    draw();
+}
+
+fn context_menu(hwnd: HWND, item: Option<usize>) {
+    const CLOSE: usize = 10;
+    const PIN: usize = 11;
+    const UNPIN: usize = 12;
+    const AUTO: usize = 20;
+    const QUIT: usize = 21;
+    const CLASSIC: usize = 22;
+    let info = item.and_then(|i| with_app(|a| a.items.get(i).map(|it| (it.name.clone(), !it.windows.is_empty(), !matches!(it.pin, Pin::None), it.windows.clone()))).flatten());
+    unsafe {
+        let m = CreatePopupMenu();
+        if let Some((name, running, pinned, _)) = &info {
+            AppendMenuW(m, MF_STRING | MF_GRAYED, 0, wide(name).as_ptr());
+            AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
+            if *running {
+                AppendMenuW(m, MF_STRING, CLOSE, wide("Cerrar").as_ptr());
+            }
+            if *pinned {
+                AppendMenuW(m, MF_STRING, UNPIN, wide("Quitar del dock").as_ptr());
+            } else {
+                AppendMenuW(m, MF_STRING, PIN, wide("Dejar en el dock").as_ptr());
+            }
+            AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
+        }
+        AppendMenuW(m, MF_STRING | if autostart_on() { MF_CHECKED } else { 0 }, AUTO, wide("Abrir al iniciar Windows (en lugar del clásico)").as_ptr());
+        AppendMenuW(m, MF_STRING, CLASSIC, wide("Cambiar al MacDock clásico").as_ptr());
+        AppendMenuW(m, MF_STRING, QUIT, wide("Salir y volver a la barra de Windows").as_ptr());
+        let mut pt = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut pt);
+        SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, std::ptr::null()) as usize;
+        PostMessageW(hwnd, WM_NULL, 0, 0);
+        DestroyMenu(m);
+        match cmd {
+            CLOSE => {
+                if let Some((_, _, _, wins)) = info {
+                    for h in wins {
+                        PostMessageW(h, WM_CLOSE, 0, 0);
+                    }
+                }
+            }
+            PIN => pin(item.unwrap_or(0), true),
+            UNPIN => pin(item.unwrap_or(0), false),
+            AUTO => set_autostart(!autostart_on()),
+            QUIT => { DestroyWindow(hwnd); }
+            CLASSIC => back_to_classic(hwnd),
+            _ => {}
+        }
+    }
+}
+
+// ---------- reservar espacio abajo (las ventanas maximizadas no quedan detras del dock) ----------
+
+unsafe fn appbar_data(hwnd: HWND) -> APPBARDATA {
+    let mut abd: APPBARDATA = std::mem::zeroed();
+    abd.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
+    abd.hWnd = hwnd;
+    abd
+}
+
+unsafe fn register_appbar(hwnd: HWND) {
+    let mut abd = appbar_data(hwnd);
+    abd.uCallbackMessage = WM_APPBAR;
+    SHAppBarMessage(ABM_NEW, &mut abd);
+    let dpi = with_app(|a| a.dpi).unwrap_or(1.0);
+    let m = monitor_rect();
+    abd.uEdge = ABE_BOTTOM;
+    abd.rc = RECT { left: m.left, right: m.right, top: m.bottom - dock_height(dpi) as i32 - (4.0 * dpi) as i32, bottom: m.bottom };
+    SHAppBarMessage(ABM_QUERYPOS, &mut abd);
+    SHAppBarMessage(ABM_SETPOS, &mut abd);
+}
+
+fn set_full_hidden(hwnd: HWND, hide: bool) {
+    let changed = with_app(|a| {
+        if a.hidden_full == hide { false } else { a.hidden_full = hide; true }
+    }).unwrap_or(false);
+    if changed {
+        unsafe { ShowWindow(hwnd, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE }) };
+        if !hide {
+            draw();
+        }
+    }
+}
+
+// ---------- avisos de Windows ----------
+
+unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, id_object: i32, id_child: i32, _t: u32, _ms: u32) {
+    if id_object != OBJID_WINDOW || id_child != 0 {
+        return;
+    }
+    let Some(me) = with_app(|a| a.hwnd) else { return };
+    if event == EVENT_SYSTEM_FOREGROUND {
+        // juego o video a pantalla completa: el dock se quita del camino
+        set_full_hidden(me, winlist::is_fullscreen(hwnd));
+        draw(); // para mover el puntito de la app activa
+    }
+    // esperar un momento y revisar una sola vez aunque lleguen muchos avisos juntos
+    SetTimer(me, TIMER_REFRESH, 150, None);
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEMOVE => {
+            let (x, y) = ((lp & 0xFFFF) as i16 as f32, ((lp >> 16) & 0xFFFF) as i16 as f32);
+            let first = with_app(|a| { let f = a.mouse.is_none(); a.mouse = Some((x, y)); f }).unwrap_or(false);
+            if first {
+                let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                TrackMouseEvent(&mut tme);
+            }
+            update_targets();
+            start_anim(hwnd);
+            0
+        }
+        WM_MOUSELEAVE => {
+            with_app(|a| a.mouse = None);
+            update_targets();
+            start_anim(hwnd);
+            0
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = ((lp & 0xFFFF) as i16 as f32, ((lp >> 16) & 0xFFFF) as i16 as f32);
+            if let Some(i) = hit(x, y) {
+                activate(i);
+            }
+            0
+        }
+        WM_RBUTTONUP => {
+            let (x, y) = ((lp & 0xFFFF) as i16 as f32, ((lp >> 16) & 0xFFFF) as i16 as f32);
+            context_menu(hwnd, hit(x, y));
+            0
+        }
+        WM_TIMER => {
+            match wp {
+                TIMER_ANIM => {
+                    let moving = step();
+                    draw();
+                    if !moving {
+                        KillTimer(hwnd, TIMER_ANIM); // quieto: cero trabajo
+                        with_app(|a| a.animating = false);
+                    }
+                }
+                TIMER_REFRESH => {
+                    KillTimer(hwnd, TIMER_REFRESH);
+                    rebuild();
+                    update_targets();
+                    draw();
+                }
+                TIMER_TASKBAR => taskbar::keep_hidden(),
+                _ => {}
+            }
+            0
+        }
+        WM_APPBAR => {
+            if wp as u32 == ABN_FULLSCREENAPP {
+                set_full_hidden(hwnd, lp != 0);
+            }
+            0
+        }
+        WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+            with_app(|a| {
+                a.dpi = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+                a.light = util::light_theme();
+                a.icon_cache.clear();
+            });
+            register_appbar(hwnd);
+            rebuild();
+            draw();
+            0
+        }
+        WM_QUERYENDSESSION => 1,
+        WM_ENDSESSION => {
+            if wp != 0 {
+                taskbar::restore();
+            }
+            0
+        }
+        WM_DESTROY => {
+            let mut abd = appbar_data(hwnd);
+            SHAppBarMessage(ABM_REMOVE, &mut abd);
+            if let Some(hooks) = with_app(|a| std::mem::take(&mut a.hooks)) {
+                for h in hooks {
+                    UnhookWinEvent(h);
+                }
+            }
+            taskbar::restore();
+            PostQuitMessage(0);
+            0
+        }
+        _ => {
+            // el Explorador se reinicio: volver a esconder su barra y reservar el espacio
+            if with_app(|a| a.taskbar_created == msg && msg != 0).unwrap_or(false) {
+                taskbar::hide();
+                register_appbar(hwnd);
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+    }
+}

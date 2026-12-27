@@ -1,0 +1,153 @@
+// Pequeñas ayudas: texto de Windows (UTF-16), carpetas, registro y procesos.
+
+use std::path::PathBuf;
+
+use windows_sys::Win32::Foundation::{CloseHandle, HWND, MAX_PATH};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ,
+};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+
+/// texto de Rust -> texto de Windows terminado en cero
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub fn from_wide(buf: &[u16]) -> String {
+    let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..n])
+}
+
+/// %LOCALAPPDATA%\MacDock (la misma carpeta que usa el MacDock clasico: apps ancladas, orden, etc.)
+pub fn data_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    base.join("MacDock")
+}
+
+/// ruta completa del programa de un proceso
+pub fn process_path(pid: u32) -> String {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return String::new();
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(h);
+        if ok { from_wide(&buf[..len as usize]) } else { String::new() }
+    }
+}
+
+pub fn window_pid(h: HWND) -> u32 {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(h, &mut pid) };
+    pid
+}
+
+pub fn my_pid() -> u32 {
+    unsafe { GetCurrentProcessId() }
+}
+
+/// ¿esta corriendo un programa con este nombre (sin contar este proceso)?
+pub fn process_running(exe_name: &str) -> bool {
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap.is_null() || snap as isize == -1 {
+            return false;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let me = my_pid();
+        let mut found = false;
+        if Process32FirstW(snap, &mut e) != 0 {
+            loop {
+                if e.th32ProcessID != me && from_wide(&e.szExeFile).eq_ignore_ascii_case(exe_name) {
+                    found = true;
+                    break;
+                }
+                if Process32NextW(snap, &mut e) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+        found
+    }
+}
+
+// ---------- registro (solo HKEY_CURRENT_USER) ----------
+
+pub fn reg_get_string(key: &str, name: &str) -> Option<String> {
+    unsafe {
+        let mut hk: HKEY = std::ptr::null_mut();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, wide(key).as_ptr(), 0, KEY_READ, &mut hk) != 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; MAX_PATH as usize * 2];
+        let mut size = (buf.len() * 2) as u32;
+        let mut kind = 0u32;
+        let r = RegQueryValueExW(hk, wide(name).as_ptr(), std::ptr::null(), &mut kind, buf.as_mut_ptr() as *mut u8, &mut size);
+        RegCloseKey(hk);
+        if r == 0 { Some(from_wide(&buf)) } else { None }
+    }
+}
+
+pub fn reg_get_dword(key: &str, name: &str) -> Option<u32> {
+    unsafe {
+        let mut hk: HKEY = std::ptr::null_mut();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, wide(key).as_ptr(), 0, KEY_READ, &mut hk) != 0 {
+            return None;
+        }
+        let mut v = 0u32;
+        let mut size = 4u32;
+        let mut kind = 0u32;
+        let r = RegQueryValueExW(hk, wide(name).as_ptr(), std::ptr::null(), &mut kind, &mut v as *mut u32 as *mut u8, &mut size);
+        RegCloseKey(hk);
+        if r == 0 { Some(v) } else { None }
+    }
+}
+
+pub fn reg_set_string(key: &str, name: &str, value: &str) {
+    unsafe {
+        let mut hk: HKEY = std::ptr::null_mut();
+        if RegCreateKeyExW(HKEY_CURRENT_USER, wide(key).as_ptr(), 0, std::ptr::null(), 0, KEY_WRITE, std::ptr::null(), &mut hk, std::ptr::null_mut()) != 0 {
+            return;
+        }
+        let v = wide(value);
+        RegSetValueExW(hk, wide(name).as_ptr(), 0, REG_SZ, v.as_ptr() as *const u8, (v.len() * 2) as u32);
+        RegCloseKey(hk);
+    }
+}
+
+pub fn reg_delete(key: &str, name: &str) {
+    unsafe {
+        let mut hk: HKEY = std::ptr::null_mut();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, wide(key).as_ptr(), 0, KEY_WRITE, &mut hk) != 0 {
+            return;
+        }
+        RegDeleteValueW(hk, wide(name).as_ptr());
+        RegCloseKey(hk);
+    }
+}
+
+/// tema de las apps: ¿claro?
+pub fn light_theme() -> bool {
+    reg_get_dword(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme") == Some(1)
+}
+
+/// anota un error en %LOCALAPPDATA%\MacDock\error-rust.log (para poder revisarlo despues)
+pub fn log(msg: &str) {
+    use std::io::Write;
+    let _ = std::fs::create_dir_all(data_dir());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(data_dir().join("error-rust.log")) {
+        let _ = writeln!(f, "{}", msg);
+    }
+}

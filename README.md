@@ -158,6 +158,28 @@ Incluye además un **menú de ajustes** (un script de PowerShell) que cambia la 
 
 ---
 
+## MacDock Rust (versión ligera, en pruebas)
+
+Además del MacDock de siempre hay una segunda versión hecha en Rust, pensada para gastar casi nada de la compu. **Tú eliges cuál usar**: nunca corren las dos juntas (si abres una, te ofrece cerrar la otra).
+
+Va por partes:
+
+1. **Ya está:** el dock (con el efecto de lupa), las apps abiertas con su puntito, esconder la barra de Windows y regresarla al salir, y quitarse del camino en juegos y pantalla completa.
+2. Después: Spotlight, Launchpad, Alt+Tab, botones de Mac y fondos.
+3. Al final: widgets, Centro de Notificaciones, música, Reloj, Concentración, Monitor de Actividad y Optimizar.
+
+Usa las mismas apps ancladas que el clásico, así que al cambiar no tienes que acomodar nada otra vez.
+
+**Por qué gasta menos:** no revisa nada cada rato. Windows le avisa cuando se abre o se cierra una ventana, y solo entonces se actualiza. Mientras no mueves el mouse sobre el dock, no hace nada.
+
+**Instalar o actualizar** (necesita Rust, ver el principio de `build-rust.ps1`):
+
+```
+powershell -ExecutionPolicy Bypass -File build-rust.ps1
+```
+
+**Cambiar entre versiones:** clic derecho en el dock de Rust → "Cambiar al MacDock clásico". Para volver a Rust, cierra el clásico y abre `%LOCALAPPDATA%\MacDock\rust\MacDock-Rust.exe`. Para que Rust abra al prender la compu, usa "Abrir al iniciar Windows" en su menú (eso apaga el inicio automático del clásico).
+
 ## Consumo
 
 | | RAM | CPU |
