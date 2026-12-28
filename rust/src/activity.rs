@@ -1,8 +1,9 @@
 // Monitor de Actividad, como en Mac: que apps gastan mas memoria o procesador, y "Forzar salida".
+// Abajo, dos graficas como las del Administrador de tareas: procesador y memoria en los ultimos minutos.
 // Solo mide mientras esta abierto (cerrado no gasta nada).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use tiny_skia::Pixmap;
 use windows_sys::Win32::Foundation::HWND;
@@ -41,7 +42,13 @@ struct Am {
     close_btn: (f32, f32, f32, f32),
     hover_lights: bool,
     margin: f32,
+    cpu_hist: VecDeque<f32>, // 0..100
+    mem_hist: VecDeque<f32>, // 0..100
+    samples: u32,
 }
+
+/// cuantos puntos guarda cada grafica (uno cada 2 segundos: unos 2 minutos)
+const HIST: usize = 60;
 
 thread_local! {
     static AM: RefCell<Option<Am>> = const { RefCell::new(None) };
@@ -71,6 +78,7 @@ pub fn open() {
                     hwnd: h, open: false, sampler: Sampler::new(), groups: Vec::new(), sort: Sort::Mem, sel: None, scroll: 0, icons: HashMap::new(),
                     surface: None, pos: (0, 0), size: (0.0, 0.0), rows: Vec::new(), tabs: [(0.0, 0.0, 0.0, 0.0); 2], kill_btn: (0.0, 0.0, 0.0, 0.0),
                     close_btn: (0.0, 0.0, 0.0, 0.0), hover_lights: false, margin: 0.0,
+                    cpu_hist: VecDeque::new(), mem_hist: VecDeque::new(), samples: 0,
                 })
             });
             h
@@ -78,7 +86,7 @@ pub fn open() {
     };
     let d = ui::dpi_of(hwnd);
     let mon = ui::cursor_monitor().rcWork;
-    let (w, h) = (680.0 * d, 600.0 * d);
+    let (w, h) = (680.0 * d, 720.0 * d);
     with(|a| {
         a.open = true;
         a.size = (w, h);
@@ -86,6 +94,10 @@ pub fn open() {
         a.pos = (mon.left + ((mon.right - mon.left) as f32 - w) as i32 / 2, mon.top + ((mon.bottom - mon.top) as f32 - h) as i32 / 2);
         a.sampler = Sampler::new();
         a.groups = a.sampler.sample();
+        a.cpu_hist.clear();
+        a.mem_hist.clear();
+        a.samples = 0;
+        record(a);
     });
     sort();
     draw();
@@ -109,6 +121,73 @@ fn close() {
             KillTimer(h, TIMER_SAMPLE);
             ShowWindow(h, SW_HIDE);
         }
+    }
+}
+
+/// anota un punto en las graficas (el primero del procesador no cuenta: aun no hay con que comparar)
+fn record(a: &mut Am) {
+    let (used, total) = procs::memory();
+    let mem = if total > 0 { used as f32 * 100.0 / total as f32 } else { 0.0 };
+    a.mem_hist.push_back(mem);
+    if a.samples > 0 {
+        a.cpu_hist.push_back(a.sampler.cpu_total.clamp(0.0, 100.0));
+    }
+    a.samples += 1;
+    while a.mem_hist.len() > HIST {
+        a.mem_hist.pop_front();
+    }
+    while a.cpu_hist.len() > HIST {
+        a.cpu_hist.pop_front();
+    }
+}
+
+/// una grafica estilo Administrador de tareas: cuadricula, linea y relleno suave
+fn graph(pm: &mut Pixmap, r: (f32, f32, f32, f32), hist: &VecDeque<f32>, col: [u8; 3], light: bool, d: f32) {
+    let (x, y, w, h) = r;
+    render::fill_rect(pm, r, if light { [col[0], col[1], col[2], 10] } else { [col[0], col[1], col[2], 16] });
+    let grid = [col[0], col[1], col[2], if light { 40 } else { 50 }];
+    for i in 1..4 {
+        render::fill_rect(pm, (x, y + h * i as f32 / 4.0, w, 1.0), grid);
+    }
+    for i in 1..6 {
+        render::fill_rect(pm, (x + w * i as f32 / 6.0, y, 1.0, h), grid);
+    }
+    let border = [col[0], col[1], col[2], 160];
+    render::fill_rect(pm, (x, y, w, 1.0), border);
+    render::fill_rect(pm, (x, y + h - 1.0, w, 1.0), border);
+    render::fill_rect(pm, (x, y, 1.0, h), border);
+    render::fill_rect(pm, (x + w - 1.0, y, 1.0, h), border);
+    if hist.len() < 2 {
+        return;
+    }
+    // los puntos mas nuevos a la derecha, como en Windows
+    let step = w / (HIST - 1) as f32;
+    let x_of = |i: usize| x + w - (hist.len() - 1 - i) as f32 * step;
+    let y_of = |v: f32| y + h - 1.0 - (v / 100.0) * (h - 2.0);
+    let mut line = tiny_skia::PathBuilder::new();
+    let mut fill = tiny_skia::PathBuilder::new();
+    fill.move_to(x_of(0), y + h - 1.0);
+    for (i, v) in hist.iter().enumerate() {
+        let (px, py) = (x_of(i), y_of(*v));
+        if i == 0 {
+            line.move_to(px, py);
+        } else {
+            line.line_to(px, py);
+        }
+        fill.line_to(px, py);
+    }
+    fill.line_to(x + w - 1.0, y + h - 1.0);
+    fill.close();
+    let mut paint = tiny_skia::Paint::default();
+    paint.anti_alias = true;
+    if let Some(p) = fill.finish() {
+        paint.set_color_rgba8(col[0], col[1], col[2], if light { 50 } else { 70 });
+        pm.fill_path(&p, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+    }
+    if let Some(p) = line.finish() {
+        paint.set_color_rgba8(col[0], col[1], col[2], 255);
+        let st = tiny_skia::Stroke { width: 1.5 * d, line_join: tiny_skia::LineJoin::Round, ..tiny_skia::Stroke::default() };
+        pm.stroke_path(&p, &paint, &st, tiny_skia::Transform::identity(), None);
     }
 }
 
@@ -180,7 +259,7 @@ fn draw() {
         text::draw_mid(pm, Face::Semibold, "% CPU", col_cpu, hy, head_h, 12.0 * d, if a.sort == Sort::Cpu { th.fg } else { th.dim });
         render::fill_rect(pm, (m, hy + head_h, pw, 1.0), th.edge);
         // filas
-        let foot_h = 44.0 * d;
+        let foot_h = 170.0 * d; // abajo van las graficas
         let row_h = 30.0 * d;
         let list_top = hy + head_h + 1.0;
         let visible = ((ph - bar_h - head_h - foot_h) / row_h).floor() as usize;
@@ -218,15 +297,33 @@ fn draw() {
             rows.push(((m, y, pw, row_h), g.key.clone()));
         }
         a.rows = rows;
-        // pie: totales
+        // abajo: graficas de procesador y memoria
         let fy = m + ph - foot_h;
         render::fill_rect(pm, (m, fy, pw, 1.0), th.edge);
+        let pad = 16.0 * d;
+        let gw = (pw - pad * 3.0) / 2.0;
+        let gy = fy + 40.0 * d;
+        let gh = foot_h - 40.0 * d - pad;
+        let cpu_col = [17, 125, 187]; // azul del Administrador de tareas
+        let mem_col = [139, 18, 174]; // morado de la memoria
+        let cpu_now = a.cpu_hist.back().copied().unwrap_or(a.sampler.cpu_total);
         let (used, total) = procs::memory();
-        let mem_line = format!("Memoria usada: {} de {}", procs::fmt_bytes(used), procs::fmt_bytes(total));
-        text::draw_mid(pm, Face::Regular, &mem_line, m + 16.0 * d, fy, foot_h, 12.5 * d, th.fg);
-        let cpu_line = format!("Procesador: {:.0}%", a.sampler.cpu_total);
-        let cw = text::measure(Face::Regular, &cpu_line, 12.5 * d);
-        text::draw_mid(pm, Face::Regular, &cpu_line, m + pw - cw - 16.0 * d, fy, foot_h, 12.5 * d, th.fg);
+        let cx = m + pad;
+        let mx = m + pad * 2.0 + gw;
+        text::draw(pm, Face::Semibold, "Procesador", cx, fy + 22.0 * d, 13.0 * d, th.fg);
+        let cpu_t = format!("{:.0}%", cpu_now);
+        let ctw = text::measure(Face::Semibold, &cpu_t, 13.0 * d);
+        text::draw(pm, Face::Semibold, &cpu_t, cx + gw - ctw, fy + 22.0 * d, 13.0 * d, [cpu_col[0], cpu_col[1], cpu_col[2], 255]);
+        text::draw(pm, Face::Regular, "Últimos 2 minutos", cx, fy + 36.0 * d, 10.5 * d, th.dim);
+        text::draw(pm, Face::Semibold, "Memoria", mx, fy + 22.0 * d, 13.0 * d, th.fg);
+        let mem_t = format!("{} de {}", procs::fmt_bytes(used), procs::fmt_bytes(total));
+        let mtw = text::measure(Face::Semibold, &mem_t, 13.0 * d);
+        text::draw(pm, Face::Semibold, &mem_t, mx + gw - mtw, fy + 22.0 * d, 13.0 * d, [mem_col[0], mem_col[1], mem_col[2], 255]);
+        text::draw(pm, Face::Regular, "Últimos 2 minutos", mx, fy + 36.0 * d, 10.5 * d, th.dim);
+        let light_cpu = if light { cpu_col } else { [76, 175, 255] };
+        let light_mem = if light { mem_col } else { [196, 110, 230] };
+        graph(pm, (cx, gy, gw, gh), &a.cpu_hist, light_cpu, light, d);
+        graph(pm, (mx, gy, gw, gh), &a.mem_hist, light_mem, light, d);
         surf.show(a.hwnd, a.pos.0, a.pos.1);
         missing
     })
@@ -358,7 +455,10 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
             match wp {
                 TIMER_SAMPLE => {
                     let gs = with(|a| a.sampler.sample()).unwrap_or_default();
-                    with(|a| a.groups = gs);
+                    with(|a| {
+                        a.groups = gs;
+                        record(a);
+                    });
                     sort();
                     draw();
                 }
