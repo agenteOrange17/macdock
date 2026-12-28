@@ -38,6 +38,8 @@ mod taskbar;
 mod text;
 mod ui;
 mod util;
+mod wallpaper;
+mod widgets;
 mod winlist;
 
 use std::cell::RefCell;
@@ -236,6 +238,8 @@ fn main() {
         launchpad::create();
         macbuttons::create(util::setting("botones_mac", true));
         clockapp::init(); // para que las alarmas suenen aunque no abras el Reloj
+        widgets::start();
+        wallpaper::tick();
         SetTimer(hwnd, TIMER_WATCH, 30_000, None); // avisos de apps pesadas y limpieza semanal
         watch_titles(GetForegroundWindow());
 
@@ -661,6 +665,8 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
     const OPTIMIZE: usize = 28;
     const FOCUS: usize = 29;
     const CLOCK: usize = 30;
+    const WIDGETS: usize = 31;
+    const WALLPAPER: usize = 32;
     let info = item.and_then(|i| {
         with_app(|a| a.items.get(i).map(|it| (it.name.clone(), it.windows.clone(), it.pin.clone(), it.special))).flatten()
     });
@@ -697,6 +703,8 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
     items.push(Item(OPTIMIZE, "Optimizar la compu…"));
     items.push(Item(FOCUS, "Concentración (Pomodoro)"));
     items.push(Item(CLOCK, "Reloj"));
+    items.push(Item(WIDGETS, "Widgets del escritorio…"));
+    items.push(Item(WALLPAPER, "Fondo de pantalla…"));
     items.push(Sep);
     items.push(Checked(MACBTN, "Botones de Mac en las ventanas", macbuttons::is_enabled()));
     items.push(Checked(GAME, "Modo juego: el juego primero (y alto rendimiento con cargador)", util::setting("modo_juego", true)));
@@ -734,6 +742,14 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
             OPTIMIZE => optimize::open(),
             FOCUS => focus::open(),
             CLOCK => clockapp::open(),
+            WIDGETS => {
+                let (x, y) = ui::cursor();
+                widgets::menu_at(hwnd, x, y - 10, None);
+            }
+            WALLPAPER => {
+                let (x, y) = ui::cursor();
+                wallpaper::menu(hwnd, x, y);
+            }
             GAME => {
                 let on = !util::setting("modo_juego", true);
                 util::set_setting("modo_juego", on);
@@ -881,6 +897,7 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
         switcher::set_enabled(!full);
         macbuttons::set_paused(full);
         banner::set_quiet(full);
+        widgets::set_paused(full);
         if full {
             // a un juego se le da prioridad (a navegadores y reproductores de video no hace falta)
             let pid = util::window_pid(hwnd);
@@ -998,6 +1015,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             register_appbar(hwnd);
             menubar::refresh_theme();
             macbuttons::refresh_theme();
+            widgets::refresh_theme();
             rebuild();
             draw();
             0

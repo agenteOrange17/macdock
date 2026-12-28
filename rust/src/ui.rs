@@ -131,6 +131,12 @@ pub fn open(target: &str) {
     }
 }
 
+pub fn run(exe: &str, args: &str) {
+    unsafe {
+        ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), wide(exe).as_ptr(), wide(args).as_ptr(), std::ptr::null(), SW_SHOWNORMAL);
+    }
+}
+
 pub fn run_hidden(exe: &str, args: &str) {
     unsafe {
         ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), wide(exe).as_ptr(), wide(args).as_ptr(), std::ptr::null(), SW_HIDE);

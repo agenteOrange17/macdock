@@ -554,6 +554,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
                     let net = sysinfo::network();
                     with(|b| b.net = net);
                     crate::clockapp::check_alarms();
+                    crate::wallpaper::tick();
                     redraw(false);
                     SetTimer(hwnd, TIMER_CLOCK, sysinfo::ms_to_next_minute(), None);
                 }
