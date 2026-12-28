@@ -5,7 +5,7 @@ use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, IsWindowVisible,
-    IsZoomed, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    IsZoomed, GWL_EXSTYLE, GW_OWNER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use crate::util::{from_wide, my_pid, process_path, window_pid};
@@ -101,13 +101,29 @@ pub fn app_windows() -> Vec<AppWindow> {
 }
 
 /// ¿esa ventana ocupa todo su monitor (juego, video o presentacion a pantalla completa)?
+/// programas de fondos animados: ponen una ventana del tamaño de la pantalla, pero no son un juego
+const WALLPAPER_APPS: [&str; 10] = [
+    "wallpaper32.exe", "wallpaper64.exe", "webwallpaper32.exe", "lively.exe", "livelywpf.exe", "livelycefsharp.exe",
+    "rainmeter.exe", "wallpaperengine.exe", "deskscapes.exe", "explorer.exe",
+];
+
+/// ¿esa ventana es un juego o video a pantalla completa?
+/// Solo cuenta una ventana de app de verdad (visible, de las que van en la barra de tareas), que tape todo
+/// su monitor sin estar maximizada. Nunca el escritorio ni un fondo animado.
 pub fn is_fullscreen(h: HWND) -> bool {
     if h.is_null() {
         return false;
     }
     unsafe {
         let cls = class_name(h);
-        if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
+        if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "SHELLDLL_DefView") {
+            return false;
+        }
+        if IsWindowVisible(h) == 0 || IsZoomed(h) != 0 {
+            return false; // maximizada = ventana normal (los navegadores maximizados se confundian)
+        }
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        if ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 {
             return false;
         }
         let mut r: RECT = std::mem::zeroed();
@@ -122,12 +138,24 @@ pub fn is_fullscreen(h: HWND) -> bool {
         }
         let m = mi.rcMonitor;
         let covers = r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom;
-        // maximizada con barra de titulo = ventana normal, no pantalla completa
-        let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
-        // una ventana maximizada nunca es "pantalla completa" (los navegadores maximizados no traen barra de titulo
-        // de Windows y antes se confundian con un juego: por eso se escondia la barra de arriba)
-        let _ = style;
-        covers && IsZoomed(h) == 0
+        if !covers {
+            return false;
+        }
+        let path = process_path(window_pid(h)).to_lowercase();
+        let file = std::path::Path::new(&path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        if WALLPAPER_APPS.contains(&file.as_str()) || path.contains("wallpaper") || path.contains("lively") {
+            return false;
+        }
+        // se anota que ventana se tomo como pantalla completa (por si se equivoca, para poder revisarlo)
+        thread_local! { static LAST: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) }; }
+        let note = format!("pantalla completa: {} ({})", file, cls);
+        LAST.with(|l| {
+            if *l.borrow() != note {
+                crate::util::log(&note);
+                *l.borrow_mut() = note;
+            }
+        });
+        true
     }
 }
 
