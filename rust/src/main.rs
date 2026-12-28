@@ -189,7 +189,7 @@ fn main() {
     std::panic::set_hook(Box::new(|info| {
         util::log(&format!("error: {}", info));
         taskbar::restore();
-        gamemode::unboost();
+        gamemode::shutdown();
     }));
 
     unsafe {
@@ -1046,7 +1046,7 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
                 let on = !util::setting("modo_juego", true);
                 util::set_setting("modo_juego", on);
                 if !on {
-                    gamemode::unboost();
+                    gamemode::shutdown();
                 }
             }
             MACBTN => {
@@ -1290,6 +1290,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         switcher::retry(); // por si el programa que tenia Alt+Tab ya lo solto
                     }
                     appnap::tick(paused);
+                    gamemode::tick();
                 }
                 TIMER_TRASH => {
                     if !with_app(|a| a.hidden_full).unwrap_or(true) {
@@ -1339,7 +1340,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_QUERYENDSESSION => 1,
         WM_ENDSESSION => {
             if wp != 0 {
-                gamemode::unboost();
+                gamemode::shutdown();
                 taskbar::restore();
             }
             0
@@ -1347,7 +1348,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_DESTROY => {
             menubar::destroy();
             macbuttons::shutdown(); // las ventanas vuelven a tener sus bordes de Windows
-            gamemode::unboost();
+            gamemode::shutdown();
             let mut abd = appbar_data(hwnd);
             SHAppBarMessage(ABM_REMOVE, &mut abd);
             if let Some(hooks) = with_app(|a| std::mem::take(&mut a.hooks)) {

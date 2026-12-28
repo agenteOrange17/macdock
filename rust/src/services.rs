@@ -136,7 +136,7 @@ fn read_all() -> Vec<Item> {
 }
 
 const W: f32 = 640.0;
-const H: f32 = 640.0;
+const H: f32 = 720.0;
 
 pub fn open() {
     let hwnd = match with(|s| s.hwnd) {
@@ -199,6 +199,18 @@ fn draw() {
         text::draw(pm, Face::Regular, "Cosas de Windows que corren aunque no las uses. Apaga solo las que no", x0, y + 14.0 * d, 12.5 * d, th.dim);
         text::draw(pm, Face::Regular, "necesites; se guarda cómo estaba cada una para poder regresarla.", x0, y + 32.0 * d, 12.5 * d, th.dim);
         y += 46.0 * d;
+        // mientras juegas
+        {
+            let card = (x0 - 10.0 * d, y, cw + 20.0 * d, 64.0 * d);
+            render::fill_rounded(pm, card, 10.0 * d, if light { [0, 0, 0, 14] } else { [255, 255, 255, 16] });
+            let on = crate::gamemode::services_pause_enabled();
+            text::draw(pm, Face::Semibold, "Pausar cosas de Windows mientras juegas", x0, y + 24.0 * d, 13.5 * d, th.fg);
+            text::draw(pm, Face::Regular, "Búsqueda, actualizaciones y descargas de fondo se pausan al jugar", x0, y + 42.0 * d, 11.5 * d, th.dim);
+            text::draw(pm, Face::Regular, "y regresan solas al terminar. No se apaga nada para siempre.", x0, y + 57.0 * d, 11.5 * d, th.dim);
+            let r = macwin::switch(pm, x0 + cw - 38.0 * d, y + 22.0 * d, on, d, light);
+            hits.push((r, -4));
+            y += 76.0 * d;
+        }
         let row_h = 58.0 * d;
         let foot = 58.0 * d;
         let rows = ((m + ph - foot - y) / row_h).floor().max(1.0) as usize;
@@ -257,6 +269,10 @@ fn run_elevated(cmds: Vec<String>) {
     if cmds.is_empty() {
         return;
     }
+    run_elevated_file("cmd.exe".into(), format!("/c {}", cmds.join(" & ")));
+}
+
+fn run_elevated_file(file: String, args: String) {
     let Some(h) = with(|s| {
         s.working = true;
         s.hwnd
@@ -264,9 +280,8 @@ fn run_elevated(cmds: Vec<String>) {
     draw();
     let hu = h as usize;
     std::thread::spawn(move || unsafe {
-        let args = format!("/c {}", cmds.join(" & "));
         let verb = util::wide("runas");
-        let file = util::wide("cmd.exe");
+        let file = util::wide(&file);
         let params = util::wide(&args);
         let mut sei: SHELLEXECUTEINFOW = std::mem::zeroed();
         sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
@@ -323,6 +338,62 @@ fn apply() {
     }
     save_backup(&b);
     run_elevated(cmds);
+}
+
+/// da (o quita) permiso para que MacDock pueda pausar esas cosas de Windows mientras juegas sin preguntar cada vez.
+/// Se guardan los permisos originales para regresarlos tal cual.
+fn toggle_game_pause() {
+    let Some(h) = with(|s| s.hwnd) else { return };
+    let perms = crate::gamemode::perms_file();
+    let enable = !crate::gamemode::services_pause_enabled();
+    let q = if enable {
+        "Mientras juegas, MacDock pausará la búsqueda de Windows, las actualizaciones, las descargas de fondo, la telemetría y los informes de errores. Al terminar de jugar regresan solas.\n\nPara poder hacerlo sin preguntarte en medio del juego, Windows te pedirá permiso de administrador una sola vez. Lo puedes quitar cuando quieras.\n¿Activarlo?"
+    } else {
+        "¿Quitar la pausa de cosas de Windows al jugar? Los permisos regresan como estaban.\n\nWindows te pedirá permiso de administrador."
+    };
+    if !ui::confirm(h, q) {
+        return;
+    }
+    let names = crate::gamemode::PAUSE_SERVICES.iter().map(|n| format!("'{}'", n)).collect::<Vec<_>>().join(",");
+    let out = perms.to_string_lossy().replace('\'', "''");
+    let script = if enable {
+        format!(
+            r#"$ErrorActionPreference = 'SilentlyContinue'
+$ace = '(A;;RPWPLCRC;;;IU)'
+$lines = @()
+foreach ($n in @({names})) {{
+  $sd = ((& sc.exe sdshow $n) | Where-Object {{ $_ -match 'D:' }} | Select-Object -First 1)
+  if (-not $sd) {{ continue }}
+  $sd = $sd.Trim()
+  $orig = $sd.Replace($ace, '')
+  $i = $orig.IndexOf('S:(')
+  if ($i -ge 0) {{ $new = $orig.Substring(0, $i) + $ace + $orig.Substring($i) }} else {{ $new = $orig + $ace }}
+  & sc.exe sdset $n $new | Out-Null
+  if ($LASTEXITCODE -eq 0) {{ $lines += "$n=$orig" }}
+}}
+if ($lines.Count -gt 0) {{ Set-Content -LiteralPath '{out}' -Value $lines -Encoding ASCII }}
+"#
+        )
+    } else {
+        format!(
+            r#"$ErrorActionPreference = 'SilentlyContinue'
+foreach ($l in (Get-Content -LiteralPath '{out}')) {{
+  $p = $l.Split('=', 2)
+  if ($p.Count -eq 2) {{ & sc.exe sdset $p[0] $p[1] | Out-Null }}
+}}
+Remove-Item -LiteralPath '{out}'
+"#
+        )
+    };
+    let _ = std::fs::create_dir_all(util::data_dir());
+    let ps1 = util::data_dir().join("permisos-juego.ps1");
+    if std::fs::write(&ps1, script).is_err() {
+        return;
+    }
+    if !enable {
+        crate::gamemode::resume_services_now(); // lo que estuviera pausado regresa antes de quitar el permiso
+    }
+    run_elevated_file("powershell.exe".into(), format!("-NoProfile -ExecutionPolicy Bypass -File \"{}\"", ps1.to_string_lossy()));
 }
 
 fn restore_all() {
@@ -383,6 +454,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
                 Some(-1) => close(),
                 Some(-2) => apply(),
                 Some(-3) => restore_all(),
+                Some(-4) => toggle_game_pause(),
                 Some(i) if i >= 0 => {
                     with(|s| {
                         if let Some(it) = s.items.get_mut(i as usize) {
