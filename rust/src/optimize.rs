@@ -191,7 +191,7 @@ fn with<R2>(f: impl FnOnce(&mut Op) -> R2) -> Option<R2> {
 }
 
 const W: f32 = 620.0;
-const H: f32 = 660.0;
+const H: f32 = 690.0;
 
 pub fn open() {
     if with(|o| o.open).unwrap_or(false) {
@@ -282,9 +282,10 @@ fn draw() {
         let mut hits = Vec::new();
         let close_r = macwin::paint_frame(pm, m, pw, ph, d, light, "Optimizar", o.hover_close);
         hits.push((close_r, Hit::Close));
-        let rb = macwin::button(pm, m + pw - 150.0 * d, m + 12.0 * d, "Revisar otra vez", d, false, light);
+        // botones de arriba, de derecha a izquierda, cada uno medido para que no se encimen
+        let rb = macwin::button_right(pm, m + pw - 14.0 * d, m + 12.0 * d, "Revisar otra vez", d, false, light);
         hits.push((rb, Hit::Recheck));
-        let sb = macwin::button(pm, m + pw - 300.0 * d, m + 12.0 * d, "Servicios de Windows…", d, true, light);
+        let sb = macwin::button_right(pm, rb.0 - 8.0 * d, m + 12.0 * d, "Servicios de Windows…", d, true, light);
         hits.push((sb, Hit::Services));
 
         let x0 = m + 16.0 * d;
@@ -296,17 +297,18 @@ fn draw() {
         let on_count = o.apps.iter().filter(|a| a.on).count();
         let list_rows = 6usize;
         let row_h = 30.0 * d;
-        let ch = 44.0 * d + row_h * list_rows as f32 + 8.0 * d;
+        let head = 54.0 * d;
+        let ch = head + row_h * list_rows as f32 + 14.0 * d;
         card(pm, (x0, y, cw, ch), d, light);
+        // titulo arriba y el consejo abajo (en la misma linea se encimaban)
         let title = format!("Apps que abren con Windows: {} prendidas", on_count);
-        text::draw_mid(pm, Face::Semibold, &title, x0 + 14.0 * d, y, 40.0 * d, 14.0 * d, th.fg);
-        let tip = if on_count > 8 { "Muchas: apaga las que no uses al prender la compu" } else { "Apaga las que no necesites al prender" };
-        let tw = text::measure(Face::Regular, tip, 11.5 * d);
-        text::draw_mid(pm, Face::Regular, tip, x0 + cw - tw - 14.0 * d, y, 40.0 * d, 11.5 * d, if on_count > 8 { [255, 149, 0, 255] } else { th.dim });
+        text::draw(pm, Face::Semibold, &title, x0 + 14.0 * d, y + 24.0 * d, 14.0 * d, th.fg);
+        let tip = if on_count > 8 { "Son muchas: apaga las que no uses al prender la compu" } else { "Apaga las que no necesites al prender" };
+        text::draw(pm, Face::Regular, tip, x0 + 14.0 * d, y + 42.0 * d, 11.5 * d, if on_count > 8 { [255, 149, 0, 255] } else { th.dim });
         let max_scroll = o.apps.len().saturating_sub(list_rows);
         o.scroll = o.scroll.min(max_scroll);
         for (i, a) in o.apps.iter().enumerate().skip(o.scroll).take(list_rows) {
-            let ry = y + 40.0 * d + (i - o.scroll) as f32 * row_h;
+            let ry = y + head + (i - o.scroll) as f32 * row_h;
             let label = text::ellipsize(Face::Regular, &a.name, fs, cw - 200.0 * d);
             text::draw_mid(pm, Face::Regular, &label, x0 + 14.0 * d, ry, row_h, fs, th.fg);
             if a.machine {
@@ -319,7 +321,7 @@ fn draw() {
             }
         }
         if o.apps.is_empty() {
-            text::draw_mid(pm, Face::Regular, "Ninguna app abre sola. ¡Bien!", x0 + 14.0 * d, y + 40.0 * d, row_h, fs, th.dim);
+            text::draw_mid(pm, Face::Regular, "Ninguna app abre sola. ¡Bien!", x0 + 14.0 * d, y + head, row_h, fs, th.dim);
         } else if max_scroll > 0 {
             let more = "(rueda del mouse para ver más)";
             let mw = text::measure(Face::Regular, more, 11.0 * d);
@@ -334,8 +336,7 @@ fn draw() {
             text::draw(pm, Face::Semibold, title, x0 + 14.0 * d, *y + 25.0 * d, 14.0 * d, if warn { [255, 149, 0, 255] } else { th.fg });
             text::draw(pm, Face::Regular, sub, x0 + 14.0 * d, *y + 44.0 * d, 12.0 * d, th.dim);
             if let Some((label, hit)) = btn {
-                let bw = text::measure(Face::Regular, label, 12.5 * d) + 24.0 * d;
-                let b = macwin::button(pm, x0 + cw - bw - 14.0 * d, *y + 15.0 * d, label, d, warn, light);
+                let b = macwin::button_right(pm, x0 + cw - 14.0 * d, *y + 15.0 * d, label, d, warn, light);
                 hits.push((b, hit));
             }
             *y += 58.0 * d + 10.0 * d;

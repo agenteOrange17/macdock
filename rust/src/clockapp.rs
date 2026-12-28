@@ -195,7 +195,7 @@ pub fn init() {
     ensure();
 }
 
-const W: f32 = 460.0;
+const W: f32 = 500.0;
 const H: f32 = 560.0;
 
 pub fn open() {
@@ -447,14 +447,18 @@ fn draw() {
                 big(pm, &fmt_dur(Duration::from_secs(left), false), y + 80.0 * d);
                 // minutos rapidos
                 let presets = [1u64, 3, 5, 10, 15, 30, 60];
-                let mut px = x0;
+                let lbl = |p: u64| if p == 60 { "1 h".to_string() } else { format!("{} min", p) };
+                // la fila va centrada y medida: antes el ultimo boton se salia por la orilla
+                let gap = 6.0 * d;
+                let total: f32 = presets.iter().map(|p| macwin::button_w(&lbl(*p), d)).sum::<f32>() + gap * (presets.len() - 1) as f32;
+                let mut px = m + (pw - total) / 2.0;
                 let py = y + 110.0 * d;
                 for p in presets {
-                    let label = if p == 60 { "1 h".to_string() } else { format!("{} min", p) };
+                    let label = lbl(p);
                     let sel = c.tm_total == p * 60 && c.tm_end.is_none();
                     let b = macwin::button(pm, px, py, &label, d, sel, light);
                     hits.push((b, Hit::Preset(p * 60)));
-                    px += b.2 + 6.0 * d;
+                    px += b.2 + gap;
                 }
                 let running = c.tm_end.is_some();
                 let l1 = if running { "Pausar" } else if left < c.tm_total { "Seguir" } else { "Iniciar" };

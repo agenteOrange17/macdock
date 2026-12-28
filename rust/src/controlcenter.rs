@@ -169,7 +169,7 @@ fn draw() {
         let big = (x0, y, half, row * 2.0);
         render::fill_rounded(pm, big, 12.0 * d, cb);
         let toggles: [(char, &str, String, bool, Hit); 2] = [
-            ('\u{E701}', if c.net.0 && !c.net.1 { "Ethernet" } else { "Wi-Fi" }, if c.net.0 { "Conectado".into() } else { "Sin conexión".into() }, c.net.0, Hit::Wifi),
+            (if c.net.0 && !c.net.1 { '\u{E839}' } else { '\u{E701}' }, if c.net.0 && !c.net.1 { "Ethernet" } else { "Wi-Fi" }, if c.net.0 { "Conectado".into() } else { "Sin conexión".into() }, c.net.0, Hit::Wifi),
             ('\u{E702}', "Bluetooth", "Ajustes".into(), false, Hit::Bluetooth),
         ];
         for (i, (g, name, sub, on, hit)) in toggles.iter().enumerate() {

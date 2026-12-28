@@ -183,7 +183,7 @@ fn recompute() {
         for (name, words, target, g) in SETTINGS.iter().chain(PLACES.iter()) {
             let sc = applist::score(&applist::search_key(name), &q).max(words.split(' ').map(|w| applist::score(w, &q)).max().unwrap_or(0).saturating_sub(100));
             if sc > 0 {
-                let sub = if target.starts_with("ms-settings") { "Configuración" } else { "Lugar" };
+                let sub = if target.starts_with("ms-settings") { "Configuración" } else if target.starts_with("::") { "MacDock" } else { "Lugar" };
                 rows.push((sc, Row { title: name.to_string(), sub, glyph: *g, icon_path: None, action: Action::Open(target.to_string()) }));
             }
         }

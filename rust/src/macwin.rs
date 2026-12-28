@@ -62,6 +62,16 @@ pub fn button(pm: &mut tiny_skia::Pixmap, x: f32, y: f32, label: &str, d: f32, p
     r
 }
 
+/// ancho que ocupa un boton con ese texto
+pub fn button_w(label: &str, d: f32) -> f32 {
+    text::measure(Face::Regular, label, 12.5 * d) + 24.0 * d
+}
+
+/// boton pegado a la derecha (termina en `right`); asi el texto nunca se encima con lo de al lado
+pub fn button_right(pm: &mut tiny_skia::Pixmap, right: f32, y: f32, label: &str, d: f32, primary: bool, light: bool) -> R {
+    button(pm, right - button_w(label, d), y, label, d, primary, light)
+}
+
 /// interruptor de Mac (verde prendido)
 pub fn switch(pm: &mut tiny_skia::Pixmap, x: f32, y: f32, on: bool, d: f32, light: bool) -> R {
     let r = (x, y, 38.0 * d, 22.0 * d);

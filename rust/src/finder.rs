@@ -616,7 +616,13 @@ fn draw() {
         }
         let pm = surf.canvas();
         pm.fill(tiny_skia::Color::TRANSPARENT);
-        let title = f.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| f.path.to_string_lossy().into_owned());
+        // carpetas conocidas con su nombre en español (Downloads -> Descargas), como en la barra lateral
+        let title = f
+            .side
+            .iter()
+            .find(|(_, p, _)| p == &f.path)
+            .map(|(n, _, _)| n.clone())
+            .unwrap_or_else(|| f.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| f.path.to_string_lossy().into_owned()));
         let mut hits = Vec::new();
         // marco (el titulo lo dibujamos nosotros, despues de las flechas)
         hits.push((macwin::paint_frame(pm, m, pw, ph, d, light, "", f.hover_close), Hit::Close));
@@ -770,7 +776,17 @@ fn draw() {
         // pie: ruta y cuantos hay
         let fy = m + ph - FOOT_H * d;
         render::fill_rect(pm, (c.0, fy, c.2, 1.0), th.edge);
-        let parts: Vec<String> = f.path.components().map(|p| p.as_os_str().to_string_lossy().trim_end_matches('\\').to_string()).filter(|s| !s.is_empty()).collect();
+        let mut parts: Vec<String> = Vec::new();
+        let mut acc = PathBuf::new();
+        for comp in f.path.components() {
+            acc.push(comp.as_os_str());
+            let raw = comp.as_os_str().to_string_lossy().trim_end_matches('\\').to_string();
+            if raw.is_empty() {
+                continue;
+            }
+            let shown = f.side.iter().find(|(_, p, _)| p == &acc).filter(|(_, p, _)| p.parent().is_some()).map(|(n, _, _)| n.clone()).unwrap_or(raw);
+            parts.push(shown);
+        }
         let crumbs = text::ellipsize(Face::Regular, &parts.join("  ›  "), 12.0 * d, c.2 * 0.7);
         text::draw_mid(pm, Face::Regular, &crumbs, c.0 + 12.0 * d, fy, FOOT_H * d, 12.0 * d, th.dim);
         let count = if f.rename.is_some() { "Escribe el nombre nuevo y Enter".to_string() } else { format!("{} elementos", f.shown.len()) };

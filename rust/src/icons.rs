@@ -135,10 +135,14 @@ pub fn trim(px: Pixmap) -> Pixmap {
     if !small {
         return crop;
     }
-    // icono viejo y chiquito (Windows lo deja en una esquina): se centra con aire alrededor,
-    // asi no se ve gigante ni borroso junto a los demas
-    let big = (side as f32 * 1.6) as u32;
+    // icono viejo y chiquito (Windows lo deja en una esquina): va sobre una placa redondeada clara,
+    // como hace macOS con los iconos que no siguen su forma; asi no se ve perdido ni gigante y borroso
+    let big = (side as f32 * 1.7).max(24.0) as u32;
     let Some(mut out) = Pixmap::new(big, big) else { return crop };
+    let inset = big as f32 * 0.04;
+    let plate = (inset, inset, big as f32 - inset * 2.0, big as f32 - inset * 2.0);
+    crate::render::fill_rounded(&mut out, plate, plate.2 * 0.225, [242, 242, 246, 255]);
+    crate::render::stroke_rounded(&mut out, plate, plate.2 * 0.225, 1.0, [0, 0, 0, 28]);
     let off = ((big - side as u32) / 2) as i32;
     out.draw_pixmap(off, off, crop.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
     out

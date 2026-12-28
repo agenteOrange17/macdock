@@ -1004,7 +1004,10 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
     items.push(Checked(AUTO, "Abrir al iniciar Windows (en lugar del clásico)", auto));
     items.push(Item(CLASSIC, "Cambiar al MacDock clásico"));
     items.push(Item(QUIT, "Salir y volver a la barra de Windows"));
-    let (x, y) = ui::cursor();
+    // el menu sale arriba del dock (antes se encimaba con los iconos)
+    let (x, _) = ui::cursor();
+    let dpi = with_app(|a| a.dpi).unwrap_or(1.0);
+    let y = monitor_rect().bottom - (dock_height(dpi) + (FLOAT + 8.0) * dpi) as i32;
     let cmd = ui::popup(hwnd, &items, x, y, false);
     let wins = info.as_ref().map(|i| i.1.clone()).unwrap_or_default();
     unsafe {

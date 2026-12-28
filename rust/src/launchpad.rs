@@ -159,7 +159,7 @@ fn draw() {
         }
         let (wf, hf) = (w as f32, h as f32);
         let pm = surf.canvas();
-        pm.fill(tiny_skia::Color::from_rgba8(12, 12, 16, 200));
+        pm.fill(tiny_skia::Color::from_rgba8(12, 12, 16, 228)); // casi opaco: lo de atras no distrae
         let white = [255, 255, 255, 255];
         let soft = [255, 255, 255, 150];
 
@@ -182,7 +182,9 @@ fn draw() {
 
         // cuadricula
         let top = sr.1 + sh + 40.0 * dpi;
-        let bottom = hf - 80.0 * dpi;
+        // abajo se deja lugar para el dock y los puntitos de pagina (antes se encimaban con el dock)
+        let dock_h = (crate::util::setting_num("tam_iconos", 48) as f32 + 40.0) * dpi;
+        let bottom = hf - dock_h - 56.0 * dpi;
         let left = wf * 0.10;
         let right = wf * 0.90;
         let cell_w = (right - left) / COLS as f32;
@@ -227,7 +229,7 @@ fn draw() {
         if pages > 1 {
             let gap = 18.0 * dpi;
             let x0 = wf / 2.0 - gap * (pages - 1) as f32 / 2.0;
-            let y = hf - 48.0 * dpi;
+            let y = hf - dock_h - 26.0 * dpi;
             for i in 0..pages.min(30) {
                 let x = x0 + gap * i as f32;
                 render::fill_circle(pm, x, y, 4.0 * dpi, if i == p.page { white } else { [255, 255, 255, 90] });
