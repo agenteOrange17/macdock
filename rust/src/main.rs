@@ -33,6 +33,7 @@ mod optimize;
 mod procs;
 mod render;
 mod services;
+mod settings;
 mod shell;
 mod spotlight;
 mod stack;
@@ -619,6 +620,15 @@ fn dock_options(hwnd: HWND) {
     ];
     let (x, y) = ui::cursor();
     let id = ui::popup(hwnd, &items, x, y, false);
+    apply_option(hwnd, id);
+}
+
+pub fn dock_hwnd() -> HWND {
+    DOCK_HWND.load(std::sync::atomic::Ordering::SeqCst) as HWND
+}
+
+/// cambia una opcion del dock (lo usan el menu y la ventana de Ajustes) y la aplica
+pub fn apply_option(hwnd: HWND, id: usize) {
     match id {
         1..=4 => util::set_setting_num("tam_iconos", [40, 48, 60, 72][id - 1]),
         5 => util::set_setting("lupa", !util::setting("lupa", true)),
@@ -953,6 +963,7 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
     const MACBTN: usize = 25;
     const ACTIVITY: usize = 26;
     const TURBO: usize = 61;
+    const SETTINGS: usize = 62;
     const GAME: usize = 27;
     const OPTIMIZE: usize = 28;
     const FOCUS: usize = 29;
@@ -998,36 +1009,10 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
         }
         items.push(Sep);
     }
-    // lo demas va agrupado en submenus (como el dock clasico), para que el menu no quede enorme
-    let tools = [
-        Item(SPOT, "Spotlight (Alt + Espacio)"),
-        Item(PAD, "Launchpad (Alt + Shift + Espacio)"),
-        Item(FINDER, "Finder"),
-        Sep,
-        Item(FOCUS, "Concentración (Pomodoro)"),
-        Item(CLOCK, "Reloj"),
-        Item(WIDGETS, "Widgets del escritorio…"),
-        Item(WALLPAPER, "Fondo de pantalla…"),
-    ];
-    let perf = [
-        Item(ACTIVITY, "Monitor de Actividad"),
-        Item(OPTIMIZE, "Optimizar la compu…"),
-        Sep,
-        Checked(GAME, "Modo juego: el juego primero", util::setting("modo_juego", true)),
-        Item(TURBO, "Turbo al jugar…"),
-    ];
-    let opts = [
-        Item(OPTIONS, "Opciones del dock…"),
-        Sep,
-        Checked(MACBTN, "Botones de Mac en las ventanas", macbuttons::is_enabled()),
-        Item(MAC_APPS, "Elegir apps con botones de Mac…"),
-        Sep,
-        Checked(AUTO, "Abrir al iniciar Windows", auto),
-        Item(CLASSIC, "Cambiar al MacDock clásico"),
-    ];
-    items.push(Sub("Apps de MacDock", &tools));
-    items.push(Sub("Rendimiento", &perf));
-    items.push(Sub("Opciones", &opts));
+    // menu corto: lo demas esta en la ventana de Ajustes (con interruptores)
+    items.push(Item(SETTINGS, "Ajustes de MacDock…"));
+    items.push(Item(ACTIVITY, "Monitor de Actividad"));
+    items.push(Item(FINDER, "Finder"));
     items.push(Sep);
     items.push(Item(QUIT, "Salir y volver a la barra de Windows"));
     // el menu sale arriba del dock (antes se encimaba con los iconos)
@@ -1062,6 +1047,7 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
             ACTIVITY => activity::open(),
             TURBO => turbo::open(),
             OPTIONS => dock_options(hwnd),
+            SETTINGS => settings::open(),
             FINDER => finder::open(None),
             MAC_APPS => {
                 let (x, y) = ui::cursor();

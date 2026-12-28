@@ -467,7 +467,8 @@ fn system_menu(hwnd: HWND, x: i32, y: i32) {
         Item(1, "Menú Inicio"),
         Item(2, "Acerca de este equipo"),
         Sep,
-        Item(3, "Configuración"),
+        Item(3, "Configuración de Windows"),
+        Item(12, "Ajustes de MacDock…"),
         Item(10, "Monitor de Actividad"),
         Item(11, "Optimizar la compu…"),
         Item(4, "Administrador de tareas"),
@@ -485,6 +486,7 @@ fn system_menu(hwnd: HWND, x: i32, y: i32) {
         3 => ui::open("ms-settings:"),
         4 => ui::open("taskmgr.exe"),
         10 => crate::activity::open(),
+        12 => crate::settings::open(),
         11 => crate::optimize::open(),
         5 => unsafe {
             SetSuspendState(0, 0, 0);
