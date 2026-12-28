@@ -11,6 +11,7 @@
 
 mod applist;
 mod calc;
+mod controlcenter;
 mod icons;
 mod input;
 mod launchpad;
@@ -18,10 +19,12 @@ mod lnk;
 mod macbuttons;
 mod menu;
 mod menubar;
+mod notifcenter;
 mod render;
 mod shell;
 mod spotlight;
 mod switcher;
+mod sysctl;
 mod sysinfo;
 mod taskbar;
 mod text;

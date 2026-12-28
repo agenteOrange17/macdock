@@ -30,6 +30,7 @@ enum Hit {
     Volume,
     Battery,
     Clock,
+    Control,
 }
 
 struct Bar {
@@ -234,6 +235,20 @@ fn redraw(force: bool) {
         hits.push(((rx - 8.0 * s, 0.0, cw + 16.0 * s, hf), Hit::Clock));
         rx -= 18.0 * s;
 
+        // icono del Centro de Control (dos interruptores tipo pastilla, como en Mac)
+        let (ccw, cch) = (15.0 * s, 12.0 * s);
+        rx -= ccw;
+        let cy0 = hf / 2.0 - cch / 2.0;
+        let ph = cch * 0.42;
+        let lw = (1.15 * s).max(1.0);
+        render::stroke_rounded(pm, (rx, cy0, ccw, ph), ph / 2.0, lw, th.fg);
+        render::stroke_rounded(pm, (rx, cy0 + cch - ph, ccw, ph), ph / 2.0, lw, th.fg);
+        let dd = ph - 1.6 * s;
+        render::fill_circle(pm, rx + ccw - dd / 2.0 - 0.8 * s, cy0 + ph / 2.0, dd / 2.0, th.fg);
+        render::fill_circle(pm, rx + dd / 2.0 + 0.8 * s, cy0 + cch - ph / 2.0, dd / 2.0, th.fg);
+        hits.push(((rx - 6.0 * s, 0.0, ccw + 12.0 * s, hf), Hit::Control));
+        rx -= 16.0 * s;
+
         let icon = 14.0 * s;
         if let Some(bt) = &bat {
             let (bw, bh) = (22.0 * s, 11.0 * s);
@@ -409,8 +424,8 @@ fn click(hwnd: HWND, x: f32) {
         Hit::Logo => system_menu(hwnd, mx, my),
         Hit::App => app_menu(hwnd, fg, mx, my),
         Hit::Window => window_menu(hwnd, fg, mx, my),
-        Hit::Clock => ui::press(&[VK_LWIN, b'N']),
-        Hit::Net | Hit::Volume | Hit::Battery => ui::press(&[VK_LWIN, b'A']),
+        Hit::Clock => crate::notifcenter::toggle(),
+        Hit::Net | Hit::Volume | Hit::Battery | Hit::Control => crate::controlcenter::toggle(m.right - (8.0 * dpi) as i32, m.top + height_px(dpi)),
         Hit::Theme => {
             // se cambia en otro hilo: avisarle a todas las ventanas puede tardar
             std::thread::spawn(move || util::set_light_theme(!light));

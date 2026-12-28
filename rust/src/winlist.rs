@@ -74,6 +74,26 @@ unsafe extern "system" fn enum_cb(h: HWND, l: LPARAM) -> BOOL {
     1
 }
 
+/// como app_windows, pero tambien las que estan escondidas en la bandeja (Spotify minimizado al lado del reloj, etc.)
+pub fn app_windows_all() -> Vec<AppWindow> {
+    unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> BOOL {
+        let c = &mut *(l as *mut Collect);
+        if GetWindowTextLengthW(h) > 0 && GetWindow(h, GW_OWNER).is_null() {
+            let pid = window_pid(h);
+            if pid != c.me {
+                let exe = process_path(pid).to_lowercase();
+                if !exe.is_empty() {
+                    c.out.push(AppWindow { hwnd: h, exe });
+                }
+            }
+        }
+        1
+    }
+    let mut c = Collect { out: Vec::new(), me: my_pid() };
+    unsafe { EnumWindows(Some(cb), &mut c as *mut Collect as LPARAM) };
+    c.out
+}
+
 pub fn app_windows() -> Vec<AppWindow> {
     let mut c = Collect { out: Vec::new(), me: my_pid() };
     unsafe { EnumWindows(Some(enum_cb), &mut c as *mut Collect as LPARAM) };
