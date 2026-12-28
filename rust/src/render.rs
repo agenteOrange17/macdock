@@ -165,6 +165,22 @@ impl Surface {
         self.show_alpha(hwnd, x, y, 255);
     }
 
+    /// para ventanas normales (no transparentes): copia el dibujo al DC de la ventana en WM_PAINT
+    pub fn blit(&mut self, hdc: windows_sys::Win32::Graphics::Gdi::HDC) {
+        let (w, h) = (self.canvas.width(), self.canvas.height());
+        let src = self.canvas.data();
+        unsafe {
+            let dst = std::slice::from_raw_parts_mut(self.bits, src.len());
+            for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                d[0] = s[2];
+                d[1] = s[1];
+                d[2] = s[0];
+                d[3] = 255;
+            }
+            windows_sys::Win32::Graphics::Gdi::BitBlt(hdc, 0, 0, w as i32, h as i32, self.dc, 0, 0, windows_sys::Win32::Graphics::Gdi::SRCCOPY);
+        }
+    }
+
     /// igual que show, pero con toda la ventana mas o menos transparente (para aparecer suave)
     pub fn show_alpha(&mut self, hwnd: HWND, x: i32, y: i32, alpha: u8) {
         let (w, h) = (self.canvas.width(), self.canvas.height());

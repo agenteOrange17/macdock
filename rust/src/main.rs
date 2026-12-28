@@ -28,6 +28,7 @@ mod macbuttons;
 mod macwin;
 mod menu;
 mod minfx;
+mod preview;
 mod menubar;
 mod notifcenter;
 mod optimize;
@@ -434,6 +435,32 @@ fn downloads_seen() {
     let _ = std::fs::write(seen_file(), now.to_string());
     with_app(|a| a.new_downloads = 0);
     draw();
+}
+
+/// pide (o quita) la vista previa de la app bajo el mouse
+fn preview_for(hv: Option<usize>) {
+    if !preview::enabled() {
+        return;
+    }
+    let req = hv.and_then(|i| {
+        with_app(|a| {
+            if a.hidden_full {
+                return None;
+            }
+            let it = a.items.get(i)?;
+            if it.windows.is_empty() || !matches!(it.special, Special::No) {
+                return None;
+            }
+            let r = a.rects.get(i)?;
+            let m = monitor_rect();
+            let top = m.bottom - window_height(a.dpi) as i32;
+            // arriba del icono, dejando lugar para el nombre de la app
+            let anchor = (m.left + (r.0 + r.2 / 2.0) as i32, top + (r.1 - LABEL_H * a.dpi * 0.4) as i32);
+            Some(preview::Req { key: it.launch.clone(), windows: it.windows.clone(), name: it.name.clone(), icon: it.icon.clone(), anchor })
+        })
+        .flatten()
+    });
+    preview::target(req);
 }
 
 fn is_pinned(i: &Item) -> bool {
@@ -1473,6 +1500,7 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_LBUTTONDOWN => {
+            preview::hide();
             let (x, y) = ((lp & 0xFFFF) as i16 as f32, ((lp >> 16) & 0xFFFF) as i16 as f32);
             if let Some(i) = hit(x, y) {
                 PRESS.with(|c| c.set(Some(Press { idx: i, x, y, dragging: false })));
@@ -1509,10 +1537,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             start_anim(hwnd);
             if changed {
                 draw();
+                preview_for(hv);
             }
             0
         }
         WM_MOUSELEAVE => {
+            preview::target(None); // se va sola si el mouse no llega a la vista previa
             with_app(|a| { a.mouse = None; a.hover = None; });
             update_targets();
             start_anim(hwnd);
@@ -1533,6 +1563,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_RBUTTONUP => {
+            preview::hide();
             let (x, y) = ((lp & 0xFFFF) as i16 as f32, ((lp >> 16) & 0xFFFF) as i16 as f32);
             context_menu(hwnd, hit(x, y));
             0

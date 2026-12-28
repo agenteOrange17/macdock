@@ -65,6 +65,7 @@ const SECTIONS: &[Section] = &[
         rows: &[
             RowK::Sizes,
             RowK::Toggle("Efecto lupa", "Los iconos crecen al pasar el mouse.", Act::Opt(5, "lupa", true)),
+            RowK::Toggle("Vistas previas de ventanas", "Miniaturas de sus ventanas al dejar el mouse sobre una app.", Act::Flag("vistas_previas", false)),
             RowK::Toggle("Ocultar cuando una ventana lo tape", "Aparece al llevar el mouse abajo.", Act::Opt(6, "ocultar_dock", true)),
             RowK::Toggle("Reservar espacio", "Las ventanas no se meten debajo del dock.", Act::Opt(7, "reservar_espacio", false)),
             RowK::Toggle("Pila de Descargas", "Tus descargas recientes junto a la papelera.", Act::Opt(8, "pila_descargas", true)),
@@ -169,7 +170,7 @@ fn with<T>(f: impl FnOnce(&mut St) -> T) -> Option<T> {
 }
 
 const W: f32 = 720.0;
-const H: f32 = 520.0;
+const H: f32 = 560.0;
 const SIDE: f32 = 200.0;
 
 pub fn open() {
@@ -234,10 +235,11 @@ fn set_light(on: bool) {
     if on {
         let widgets: Vec<&str> = crate::widgets::KINDS.iter().copied().filter(|k| crate::widgets::is_on(k)).collect();
         let saved = format!(
-            "lupa={}\r\nrebote={}\r\nminimizar={}\r\nanimaciones={}\r\nbotones_mac={}\r\nwidgets={}\r\n",
+            "lupa={}\r\nrebote={}\r\nminimizar={}\r\nprevias={}\r\nanimaciones={}\r\nbotones_mac={}\r\nwidgets={}\r\n",
             util::setting("lupa", true) as u8,
             util::setting("rebote", false) as u8,
             util::setting("animacion_minimizar", false) as u8,
+            util::setting("vistas_previas", false) as u8,
             util::animations() as u8,
             crate::macbuttons::is_enabled() as u8,
             widgets.join(",")
@@ -249,6 +251,8 @@ fn set_light(on: bool) {
         util::set_animations(false);
         util::set_setting("rebote", false);
         util::set_setting("animacion_minimizar", false);
+        util::set_setting("vistas_previas", false);
+        crate::preview::hide();
         crate::macbuttons::set_enabled(false);
         util::set_setting("botones_mac", false);
         for k in widgets {
@@ -263,6 +267,7 @@ fn set_light(on: bool) {
         util::set_animations(get("animaciones") == "1");
         util::set_setting("rebote", get("rebote") == "1");
         util::set_setting("animacion_minimizar", get("minimizar") == "1");
+        util::set_setting("vistas_previas", get("previas") == "1");
         if get("botones_mac") == "1" {
             crate::macbuttons::set_enabled(true);
             util::set_setting("botones_mac", true);
