@@ -135,7 +135,7 @@ fn draw() {
         if !c.open {
             return;
         }
-        let d = ui::dpi_of(c.hwnd);
+        let d = ui::dpi_of_monitor(&ui::monitor_at(c.anchor.0 - 2, c.anchor.1).rcMonitor);
         let th = render::theme(c.light);
         let m = 14.0 * d; // sombra
         let pw = 330.0 * d;
@@ -264,7 +264,7 @@ fn draw() {
         hits.push(((x0 + cw - bw - 10.0 * d, y, bw + 10.0 * d, 30.0 * d), Hit::More));
 
         c.hits = hits;
-        let mon = ui::primary_monitor().rcMonitor;
+        let mon = ui::monitor_at(c.anchor.0 - 2, c.anchor.1).rcMonitor;
         let left = (c.anchor.0 - w as i32 + m as i32).max(mon.left).min(mon.right - w as i32);
         c.pos = (left, c.anchor.1 - m as i32 + (4.0 * d) as i32);
         surf.show(c.hwnd, c.pos.0, c.pos.1);

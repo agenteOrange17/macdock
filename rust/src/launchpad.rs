@@ -36,6 +36,7 @@ struct Pad {
     dots: Vec<((f32, f32, f32, f32), usize)>,
     search_rect: (f32, f32, f32, f32),
     wheel: i32,
+    mon: windows_sys::Win32::Foundation::RECT,
 }
 
 thread_local! {
@@ -51,7 +52,7 @@ pub fn create() -> HWND {
     PAD.with(|b| {
         *b.borrow_mut() = Some(Pad {
             hwnd, open: false, input: LineInput::default(), shown: Vec::new(), page: 0, hover: None, icons: IconCache::new(128),
-            surface: None, alpha: 0, items: Vec::new(), dots: Vec::new(), search_rect: (0.0, 0.0, 0.0, 0.0), wheel: 0,
+            surface: None, alpha: 0, items: Vec::new(), dots: Vec::new(), search_rect: (0.0, 0.0, 0.0, 0.0), wheel: 0, mon: unsafe { std::mem::zeroed() },
         })
     });
     unsafe {
@@ -77,6 +78,7 @@ pub fn toggle() {
 fn open() {
     let Some(h) = with(|p| {
         p.open = true;
+        p.mon = ui::cursor_monitor().rcMonitor;
         p.input.clear();
         p.page = 0;
         p.hover = None;
@@ -146,8 +148,8 @@ fn draw() {
         if !p.open {
             return false;
         }
-        let dpi = ui::dpi_of(p.hwnd);
-        let mi = ui::primary_monitor().rcMonitor;
+        let mi = p.mon;
+        let dpi = ui::dpi_of_monitor(&mi);
         let (w, h) = ((mi.right - mi.left) as u32, (mi.bottom - mi.top) as u32);
         let surf = p.surface.get_or_insert_with(|| Surface::new(w, h));
         if surf.width() != w || surf.height() != h {
@@ -245,7 +247,7 @@ fn draw() {
 
 fn load_some_icons() {
     with(|p| {
-        let dpi = ui::dpi_of(p.hwnd);
+        let dpi = ui::dpi_of_monitor(&p.mon);
         p.icons.set_size((96.0 * dpi.min(2.0)) as i32);
         let per = COLS * ROWS;
         let todo: Vec<String> = p.shown.iter().skip(p.page * per).take(per).map(|a| a.path.clone()).filter(|x| !p.icons.has(x)).take(6).collect();
@@ -303,8 +305,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
                     // solo cambia la transparencia: no hace falta volver a dibujar todo
                     with(|p| {
                         if let Some(s) = p.surface.as_mut() {
-                            let mi = ui::primary_monitor().rcMonitor;
-                            s.show_alpha(p.hwnd, mi.left, mi.top, p.alpha);
+                            s.show_alpha(p.hwnd, p.mon.left, p.mon.top, p.alpha);
                         }
                     });
                     if done {

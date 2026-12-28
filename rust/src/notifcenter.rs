@@ -35,6 +35,7 @@ struct Nc {
     hits: Vec<((f32, f32, f32, f32), Hit)>,
     surface: Option<Surface>,
     music: Option<sysctl::NowPlaying>,
+    anchor: (i32, i32),
 }
 
 thread_local! {
@@ -75,11 +76,12 @@ fn ensure() -> HWND {
         return h;
     }
     let hwnd = ui::layered_window("MacDockRustNC", proc_, true);
-    NC.with(|b| *b.borrow_mut() = Some(Nc { hwnd, open: false, closed_at: None, month: (2026, 1), hits: Vec::new(), surface: None, music: None }));
+    NC.with(|b| *b.borrow_mut() = Some(Nc { hwnd, open: false, closed_at: None, month: (2026, 1), hits: Vec::new(), surface: None, music: None, anchor: (0, 0) }));
     hwnd
 }
 
-pub fn toggle() {
+/// (right, top) = esquina de arriba a la derecha donde debe quedar
+pub fn toggle(right: i32, top: i32) {
     let hwnd = ensure();
     let (open, recently) = with(|c| (c.open, c.closed_at.map(|t| t.elapsed().as_millis() < 300).unwrap_or(false))).unwrap_or((false, false));
     if open {
@@ -92,6 +94,7 @@ pub fn toggle() {
     let t = now();
     with(|c| {
         c.open = true;
+        c.anchor = (right, top);
         c.month = (t.wYear as i32, t.wMonth as u32);
         c.music = sysctl::now_playing();
     });
@@ -119,7 +122,7 @@ fn draw() {
         if !c.open {
             return;
         }
-        let d = ui::dpi_of(c.hwnd);
+        let d = ui::dpi_of_monitor(&ui::monitor_at(c.anchor.0 - 2, c.anchor.1).rcMonitor);
         let light = util::light_theme();
         let th = render::theme(light);
         let t = now();
@@ -250,9 +253,8 @@ fn draw() {
         hits.push((br, Hit::WinNotif));
 
         c.hits = hits;
-        let mon = ui::primary_monitor().rcMonitor;
-        let top = mon.top + crate::menubar::height_px(d) - m as i32 + (6.0 * d) as i32;
-        let left = mon.right - w as i32 + m as i32 - (8.0 * d) as i32;
+        let top = c.anchor.1 - m as i32 + (6.0 * d) as i32;
+        let left = c.anchor.0 - w as i32 + m as i32;
         surf.show(c.hwnd, left, top);
     });
 }

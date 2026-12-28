@@ -33,18 +33,23 @@ enum Hit {
     Control,
 }
 
-struct Bar {
+struct BarWin {
     hwnd: HWND,
+    mon: RECT,
     dpi: f32,
-    light: bool,
     full: bool,
+    surface: Option<Surface>,
+    hits: Vec<((f32, f32, f32, f32), Hit)>,
+    last_key: String,
+}
+
+struct Bar {
+    wins: Vec<BarWin>,
+    light: bool,
     fg: HWND,
     app: String,
     title: String,
     names: HashMap<String, String>,
-    hits: Vec<((f32, f32, f32, f32), Hit)>,
-    surface: Option<Surface>,
-    last_key: String,
     net: (bool, bool),
 }
 
@@ -60,36 +65,48 @@ pub fn height_px(dpi: f32) -> i32 {
     (BAR_H * dpi).round() as i32
 }
 
-pub fn create() -> HWND {
-    let hwnd = ui::layered_window("MacDockRustBar", proc_, false);
-    if hwnd.is_null() {
-        return hwnd;
-    }
-    let dpi = ui::dpi_of(hwnd);
+/// una barra en cada monitor (como el clasico)
+pub fn create() {
     BAR.with(|b| {
         *b.borrow_mut() = Some(Bar {
-            hwnd, dpi, light: util::light_theme(), full: false, fg: std::ptr::null_mut(), app: "Escritorio".into(), title: String::new(),
-            names: HashMap::new(), hits: Vec::new(), surface: None, last_key: String::new(), net: sysinfo::network(),
+            wins: Vec::new(), light: util::light_theme(), fg: std::ptr::null_mut(), app: "Escritorio".into(), title: String::new(),
+            names: HashMap::new(), net: sysinfo::network(),
         })
     });
-    unsafe {
-        register_appbar(hwnd);
-        on_foreground(GetForegroundWindow());
-        SetTimer(hwnd, TIMER_CLOCK, sysinfo::ms_to_next_minute(), None);
-        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-    }
+    make_windows();
+    unsafe { on_foreground(GetForegroundWindow()) };
     redraw(true);
-    hwnd
 }
 
-unsafe fn register_appbar(hwnd: HWND) {
+fn make_windows() {
+    for mon in ui::monitors() {
+        let hwnd = ui::layered_window("MacDockRustBar", proc_, false);
+        if hwnd.is_null() {
+            continue;
+        }
+        let dpi = ui::dpi_of_monitor(&mon);
+        with(|b| b.wins.push(BarWin { hwnd, mon, dpi, full: false, surface: None, hits: Vec::new(), last_key: String::new() }));
+        unsafe {
+            register_appbar(hwnd, mon, dpi);
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+    }
+    if let Some(first) = with(|b| b.wins.first().map(|w| w.hwnd)).flatten() {
+        unsafe { SetTimer(first, TIMER_CLOCK, sysinfo::ms_to_next_minute(), None) };
+    }
+}
+
+fn first_hwnd() -> Option<HWND> {
+    with(|b| b.wins.first().map(|w| w.hwnd)).flatten()
+}
+
+unsafe fn register_appbar(hwnd: HWND, m: RECT, dpi: f32) {
     let mut abd: APPBARDATA = std::mem::zeroed();
     abd.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
     abd.hWnd = hwnd;
     abd.uCallbackMessage = WM_APPBAR;
     SHAppBarMessage(ABM_NEW, &mut abd);
-    let m = ui::primary_monitor().rcMonitor;
-    let h = height_px(with(|b| b.dpi).unwrap_or(1.0));
+    let h = height_px(dpi);
     abd.uEdge = ABE_TOP;
     abd.rc = RECT { left: m.left, right: m.right, top: m.top, bottom: m.top + h };
     SHAppBarMessage(ABM_QUERYPOS, &mut abd);
@@ -97,8 +114,9 @@ unsafe fn register_appbar(hwnd: HWND) {
     SHAppBarMessage(ABM_SETPOS, &mut abd);
 }
 
-pub fn destroy() {
-    if let Some(h) = with(|b| b.hwnd) {
+fn destroy_windows() {
+    let hs: Vec<HWND> = with(|b| b.wins.drain(..).map(|w| w.hwnd).collect()).unwrap_or_default();
+    for h in hs {
         unsafe {
             let mut abd: APPBARDATA = std::mem::zeroed();
             abd.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
@@ -109,18 +127,63 @@ pub fn destroy() {
     }
 }
 
-/// el dock avisa cuando hay un juego o algo en pantalla completa
-pub fn set_full(full: bool) {
+pub fn destroy() {
+    destroy_windows();
+}
+
+/// se conecto o desconecto un monitor, o cambio la resolucion: barras nuevas
+pub fn monitors_changed() {
+    destroy_windows();
+    make_windows();
+    redraw(true);
+}
+
+fn same_rect(a: &RECT, b: &RECT) -> bool {
+    a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom
+}
+
+/// un juego o video a pantalla completa en un monitor: la barra de ese monitor se quita
+pub fn set_full_for(window: HWND, full: bool) {
+    let mon = if window.is_null() { None } else { Some(ui::monitor_of(window).rcMonitor) };
+    let changes: Vec<(HWND, bool)> = with(|b| {
+        let mut v = Vec::new();
+        for w in b.wins.iter_mut() {
+            let want = full && mon.map(|m| same_rect(&m, &w.mon)).unwrap_or(true);
+            if want != w.full {
+                w.full = want;
+                if want {
+                    w.surface = None; // se suelta la memoria del dibujo mientras juegas
+                }
+                v.push((w.hwnd, want));
+            }
+        }
+        v
+    })
+    .unwrap_or_default();
+    for (h, f) in &changes {
+        unsafe { ShowWindow(*h, if *f { SW_HIDE } else { SW_SHOWNOACTIVATE }) };
+    }
+    if changes.iter().any(|(_, f)| !f) {
+        redraw(true);
+    }
+}
+
+fn set_full_win(hwnd: HWND, full: bool) {
     let changed = with(|b| {
-        let c = b.full != full;
-        b.full = full;
-        (c, b.hwnd)
-    });
-    if let Some((true, h)) = changed {
-        unsafe { ShowWindow(h, if full { SW_HIDE } else { SW_SHOWNOACTIVATE }) };
+        let w = b.wins.iter_mut().find(|w| w.hwnd == hwnd)?;
+        if w.full == full {
+            return None;
+        }
+        w.full = full;
         if full {
-            with(|b| b.surface = None); // se suelta la memoria del dibujo mientras juegas
-        } else {
+            w.surface = None;
+        }
+        Some(())
+    })
+    .flatten();
+    if changed.is_some() {
+        unsafe { ShowWindow(hwnd, if full { SW_HIDE } else { SW_SHOWNOACTIVATE }) };
+        if !full {
             redraw(true);
         }
     }
@@ -164,9 +227,11 @@ pub fn on_foreground(h: HWND) {
 
 /// cambio el titulo de alguna ventana (solo importa si es la activa); se espera un poquito por si cambia muchas veces
 pub fn on_name_change(h: HWND) {
-    if let Some((fg, bh)) = with(|b| (b.fg, b.hwnd)) {
+    if let Some(fg) = with(|b| b.fg) {
         if h == fg {
-            unsafe { SetTimer(bh, TIMER_TITLE, 250, None) };
+            if let Some(bh) = first_hwnd() {
+                unsafe { SetTimer(bh, TIMER_TITLE, 250, None) };
+            }
         }
     }
 }
@@ -174,7 +239,9 @@ pub fn on_name_change(h: HWND) {
 pub fn refresh_theme() {
     with(|b| {
         b.light = util::light_theme();
-        b.dpi = ui::dpi_of(b.hwnd);
+        for w in b.wins.iter_mut() {
+            w.dpi = ui::dpi_of_monitor(&w.mon);
+        }
     });
     redraw(true);
 }
@@ -183,116 +250,123 @@ fn redraw(force: bool) {
     let bat = sysinfo::battery();
     let clock = sysinfo::clock_text();
     with(|b| {
-        if b.full {
-            return;
+        let (app, title, light, net) = (b.app.clone(), b.title.clone(), b.light, b.net);
+        for win in b.wins.iter_mut() {
+            draw_one(win, &app, &title, light, net, &bat, &clock, force);
         }
-        let key = format!("{}|{}|{}|{:?}|{}|{}", b.app, b.title, clock, bat.as_ref().map(|x| (x.pct, x.plugged, x.charging)), b.light, b.net.0 as u8 * 2 + b.net.1 as u8);
-        if !force && key == b.last_key && b.surface.is_some() {
-            return;
-        }
-        b.last_key = key;
-        let m = ui::primary_monitor().rcMonitor;
-        let s = b.dpi;
-        let (w, h) = ((m.right - m.left) as u32, height_px(s) as u32);
-        let surf = b.surface.get_or_insert_with(|| Surface::new(w, h));
-        if surf.width() != w || surf.height() != h {
-            *surf = Surface::new(w, h);
-        }
-        let th = render::theme(b.light);
-        let pm = surf.canvas();
-        pm.fill(tiny_skia::Color::TRANSPARENT);
-        let (wf, hf) = (w as f32, h as f32);
-        render::fill_rect(pm, (0.0, 0.0, wf, hf), if b.light { [246, 246, 248, 200] } else { [18, 18, 22, 165] });
-        render::fill_rect(pm, (0.0, hf - 1.0, wf, 1.0), if b.light { [0, 0, 0, 30] } else { [255, 255, 255, 40] });
-        let fs = 13.0 * s;
-        let mut hits = Vec::new();
-
-        // logo: cuatro cuadritos (el de Windows, al estilo de la manzana)
-        let mut x = 14.0 * s;
-        let (q, g) = (5.5 * s, 1.4 * s);
-        let ly = hf / 2.0 - q - g / 2.0;
-        for (dx, dy) in [(0.0, 0.0), (q + g, 0.0), (0.0, q + g), (q + g, q + g)] {
-            render::fill_rect(pm, (x + dx, ly + dy, q, q), th.fg);
-        }
-        hits.push(((x - 8.0 * s, 0.0, q * 2.0 + g + 16.0 * s, hf), Hit::Logo));
-        x += q * 2.0 + g + 20.0 * s;
-
-        let app = text::ellipsize(Face::Semibold, &b.app, fs, wf * 0.25);
-        let aw = text::draw_mid(pm, Face::Semibold, &app, x, 0.0, hf, fs, th.fg);
-        hits.push(((x - 8.0 * s, 0.0, aw + 14.0 * s, hf), Hit::App));
-        x += aw + 16.0 * s;
-        if b.app != "Escritorio" {
-            let ww = text::draw_mid(pm, Face::Regular, "Ventana", x, 0.0, hf, fs, th.fg);
-            hits.push(((x - 6.0 * s, 0.0, ww + 12.0 * s, hf), Hit::Window));
-            x += ww + 18.0 * s;
-        }
-
-        // derecha, de derecha a izquierda
-        let mut rx = wf - 14.0 * s;
-        let cw = text::measure(Face::Regular, &clock, fs);
-        rx -= cw;
-        text::draw_mid(pm, Face::Regular, &clock, rx, 0.0, hf, fs, th.fg);
-        hits.push(((rx - 8.0 * s, 0.0, cw + 16.0 * s, hf), Hit::Clock));
-        rx -= 18.0 * s;
-
-        // icono del Centro de Control (dos interruptores tipo pastilla, como en Mac)
-        let (ccw, cch) = (15.0 * s, 12.0 * s);
-        rx -= ccw;
-        let cy0 = hf / 2.0 - cch / 2.0;
-        let ph = cch * 0.42;
-        let lw = (1.15 * s).max(1.0);
-        render::stroke_rounded(pm, (rx, cy0, ccw, ph), ph / 2.0, lw, th.fg);
-        render::stroke_rounded(pm, (rx, cy0 + cch - ph, ccw, ph), ph / 2.0, lw, th.fg);
-        let dd = ph - 1.6 * s;
-        render::fill_circle(pm, rx + ccw - dd / 2.0 - 0.8 * s, cy0 + ph / 2.0, dd / 2.0, th.fg);
-        render::fill_circle(pm, rx + dd / 2.0 + 0.8 * s, cy0 + cch - ph / 2.0, dd / 2.0, th.fg);
-        hits.push(((rx - 6.0 * s, 0.0, ccw + 12.0 * s, hf), Hit::Control));
-        rx -= 16.0 * s;
-
-        let icon = 14.0 * s;
-        if let Some(bt) = &bat {
-            let (bw, bh) = (22.0 * s, 11.0 * s);
-            rx -= bw + 2.0 * s;
-            let by = hf / 2.0 - bh / 2.0;
-            draw_battery(pm, (rx, by, bw, bh), bt, &th, b.light, s);
-            let pct = format!("{}%", bt.pct);
-            let pw = text::measure(Face::Regular, &pct, fs);
-            rx -= pw + 4.0 * s;
-            text::draw_mid(pm, Face::Regular, &pct, rx, 0.0, hf, fs, th.fg);
-            hits.push(((rx - 6.0 * s, 0.0, pw + bw + 20.0 * s, hf), Hit::Battery));
-            rx -= 18.0 * s;
-        }
-
-        let slot = icon + 4.0 * s;
-        rx -= slot;
-        text::draw_centered(pm, Face::Icons, '\u{E767}', rx + slot / 2.0, hf / 2.0, icon, th.fg);
-        hits.push(((rx - 6.0 * s, 0.0, slot + 12.0 * s, hf), Hit::Volume));
-        rx -= 14.0 * s;
-
-        rx -= slot;
-        let (on, wifi) = b.net;
-        let glyph = if on && !wifi { '\u{E839}' } else { '\u{E701}' };
-        text::draw_centered(pm, Face::Icons, glyph, rx + slot / 2.0, hf / 2.0, icon, if on { th.fg } else { th.dim });
-        if !on {
-            // rayita: sin internet
-            render::fill_rect(pm, (rx + 2.0 * s, hf / 2.0 - 0.6 * s, slot - 4.0 * s, 1.3 * s), th.dim);
-        }
-        hits.push(((rx - 6.0 * s, 0.0, slot + 12.0 * s, hf), Hit::Net));
-        rx -= 14.0 * s;
-
-        rx -= slot;
-        text::draw_centered(pm, Face::Icons, if b.light { '\u{E706}' } else { '\u{E708}' }, rx + slot / 2.0, hf / 2.0, icon, th.fg);
-        hits.push(((rx - 6.0 * s, 0.0, slot + 12.0 * s, hf), Hit::Theme));
-        rx -= 18.0 * s;
-
-        // titulo de la ventana, tenue, en lo que sobra
-        if !b.title.is_empty() && b.title != b.app && rx - x > 80.0 * s {
-            let t = text::ellipsize(Face::Regular, &b.title, fs, (rx - x).min(wf * 0.45));
-            text::draw_mid(pm, Face::Regular, &t, x, 0.0, hf, fs, th.dim);
-        }
-        b.hits = hits;
-        surf.show(b.hwnd, m.left, m.top);
     });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_one(b: &mut BarWin, app_name: &str, title: &str, light: bool, net: (bool, bool), bat: &Option<sysinfo::Battery>, clock: &str, force: bool) {
+    if b.full {
+        return;
+    }
+    let key = format!("{}|{}|{}|{:?}|{}|{}", app_name, title, clock, bat.as_ref().map(|x| (x.pct, x.plugged, x.charging)), light, net.0 as u8 * 2 + net.1 as u8);
+    if !force && key == b.last_key && b.surface.is_some() {
+        return;
+    }
+    b.last_key = key;
+    let m = b.mon;
+    let s = b.dpi;
+    let (w, h) = ((m.right - m.left) as u32, height_px(s) as u32);
+    let surf = b.surface.get_or_insert_with(|| Surface::new(w, h));
+    if surf.width() != w || surf.height() != h {
+        *surf = Surface::new(w, h);
+    }
+    let th = render::theme(light);
+    let pm = surf.canvas();
+    pm.fill(tiny_skia::Color::TRANSPARENT);
+    let (wf, hf) = (w as f32, h as f32);
+    render::fill_rect(pm, (0.0, 0.0, wf, hf), if light { [246, 246, 248, 200] } else { [18, 18, 22, 165] });
+    render::fill_rect(pm, (0.0, hf - 1.0, wf, 1.0), if light { [0, 0, 0, 30] } else { [255, 255, 255, 40] });
+    let fs = 13.0 * s;
+    let mut hits = Vec::new();
+
+    // logo: cuatro cuadritos (el de Windows, al estilo de la manzana)
+    let mut x = 14.0 * s;
+    let (q, g) = (5.5 * s, 1.4 * s);
+    let ly = hf / 2.0 - q - g / 2.0;
+    for (dx, dy) in [(0.0, 0.0), (q + g, 0.0), (0.0, q + g), (q + g, q + g)] {
+        render::fill_rect(pm, (x + dx, ly + dy, q, q), th.fg);
+    }
+    hits.push(((x - 8.0 * s, 0.0, q * 2.0 + g + 16.0 * s, hf), Hit::Logo));
+    x += q * 2.0 + g + 20.0 * s;
+
+    let app = text::ellipsize(Face::Semibold, app_name, fs, wf * 0.25);
+    let aw = text::draw_mid(pm, Face::Semibold, &app, x, 0.0, hf, fs, th.fg);
+    hits.push(((x - 8.0 * s, 0.0, aw + 14.0 * s, hf), Hit::App));
+    x += aw + 16.0 * s;
+    if app_name != "Escritorio" {
+        let ww = text::draw_mid(pm, Face::Regular, "Ventana", x, 0.0, hf, fs, th.fg);
+        hits.push(((x - 6.0 * s, 0.0, ww + 12.0 * s, hf), Hit::Window));
+        x += ww + 18.0 * s;
+    }
+
+    // derecha, de derecha a izquierda
+    let mut rx = wf - 14.0 * s;
+    let cw = text::measure(Face::Regular, clock, fs);
+    rx -= cw;
+    text::draw_mid(pm, Face::Regular, clock, rx, 0.0, hf, fs, th.fg);
+    hits.push(((rx - 8.0 * s, 0.0, cw + 16.0 * s, hf), Hit::Clock));
+    rx -= 18.0 * s;
+
+    // icono del Centro de Control (dos interruptores tipo pastilla, como en Mac)
+    let (ccw, cch) = (15.0 * s, 12.0 * s);
+    rx -= ccw;
+    let cy0 = hf / 2.0 - cch / 2.0;
+    let ph = cch * 0.42;
+    let lw = (1.15 * s).max(1.0);
+    render::stroke_rounded(pm, (rx, cy0, ccw, ph), ph / 2.0, lw, th.fg);
+    render::stroke_rounded(pm, (rx, cy0 + cch - ph, ccw, ph), ph / 2.0, lw, th.fg);
+    let dd = ph - 1.6 * s;
+    render::fill_circle(pm, rx + ccw - dd / 2.0 - 0.8 * s, cy0 + ph / 2.0, dd / 2.0, th.fg);
+    render::fill_circle(pm, rx + dd / 2.0 + 0.8 * s, cy0 + cch - ph / 2.0, dd / 2.0, th.fg);
+    hits.push(((rx - 6.0 * s, 0.0, ccw + 12.0 * s, hf), Hit::Control));
+    rx -= 16.0 * s;
+
+    let icon = 14.0 * s;
+    if let Some(bt) = bat {
+        let (bw, bh) = (22.0 * s, 11.0 * s);
+        rx -= bw + 2.0 * s;
+        let by = hf / 2.0 - bh / 2.0;
+        draw_battery(pm, (rx, by, bw, bh), bt, &th, light, s);
+        let pct = format!("{}%", bt.pct);
+        let pw = text::measure(Face::Regular, &pct, fs);
+        rx -= pw + 4.0 * s;
+        text::draw_mid(pm, Face::Regular, &pct, rx, 0.0, hf, fs, th.fg);
+        hits.push(((rx - 6.0 * s, 0.0, pw + bw + 20.0 * s, hf), Hit::Battery));
+        rx -= 18.0 * s;
+    }
+
+    let slot = icon + 4.0 * s;
+    rx -= slot;
+    text::draw_centered(pm, Face::Icons, '\u{E767}', rx + slot / 2.0, hf / 2.0, icon, th.fg);
+    hits.push(((rx - 6.0 * s, 0.0, slot + 12.0 * s, hf), Hit::Volume));
+    rx -= 14.0 * s;
+
+    rx -= slot;
+    let (on, wifi) = net;
+    let glyph = if on && !wifi { '\u{E839}' } else { '\u{E701}' };
+    text::draw_centered(pm, Face::Icons, glyph, rx + slot / 2.0, hf / 2.0, icon, if on { th.fg } else { th.dim });
+    if !on {
+        render::fill_rect(pm, (rx + 2.0 * s, hf / 2.0 - 0.6 * s, slot - 4.0 * s, 1.3 * s), th.dim);
+    }
+    hits.push(((rx - 6.0 * s, 0.0, slot + 12.0 * s, hf), Hit::Net));
+    rx -= 14.0 * s;
+
+    rx -= slot;
+    text::draw_centered(pm, Face::Icons, if light { '\u{E706}' } else { '\u{E708}' }, rx + slot / 2.0, hf / 2.0, icon, th.fg);
+    hits.push(((rx - 6.0 * s, 0.0, slot + 12.0 * s, hf), Hit::Theme));
+    rx -= 18.0 * s;
+
+    // titulo de la ventana, tenue, en lo que sobra
+    if !title.is_empty() && title != app_name && rx - x > 80.0 * s {
+        let t = text::ellipsize(Face::Regular, title, fs, (rx - x).min(wf * 0.45));
+        text::draw_mid(pm, Face::Regular, &t, x, 0.0, hf, fs, th.dim);
+    }
+    b.hits = hits;
+    surf.show(b.hwnd, m.left, m.top);
 }
 
 fn draw_battery(pm: &mut tiny_skia::Pixmap, r: (f32, f32, f32, f32), bt: &sysinfo::Battery, th: &render::Theme, light: bool, s: f32) {
@@ -418,16 +492,20 @@ fn window_menu(hwnd: HWND, target: HWND, x: i32, y: i32) {
 }
 
 fn click(hwnd: HWND, x: f32) {
-    let Some((hits, fg, dpi, light)) = with(|b| (b.hits.clone(), b.fg, b.dpi, b.light)) else { return };
+    let Some((hits, fg, dpi, light, m)) = with(|b| {
+        let w = b.wins.iter().find(|w| w.hwnd == hwnd)?;
+        Some((w.hits.clone(), b.fg, w.dpi, b.light, w.mon))
+    })
+    .flatten() else { return };
     let Some(&(r, hit)) = hits.iter().find(|(r, _)| x >= r.0 && x <= r.0 + r.2) else { return };
-    let m = ui::primary_monitor().rcMonitor;
     let (mx, my) = (m.left + r.0 as i32, m.top + height_px(dpi));
+    let right = m.right - (8.0 * dpi) as i32;
     match hit {
         Hit::Logo => system_menu(hwnd, mx, my),
         Hit::App => app_menu(hwnd, fg, mx, my),
         Hit::Window => window_menu(hwnd, fg, mx, my),
-        Hit::Clock => crate::notifcenter::toggle(),
-        Hit::Net | Hit::Volume | Hit::Battery | Hit::Control => crate::controlcenter::toggle(m.right - (8.0 * dpi) as i32, m.top + height_px(dpi)),
+        Hit::Clock => crate::notifcenter::toggle(right, my),
+        Hit::Net | Hit::Volume | Hit::Battery | Hit::Control => crate::controlcenter::toggle(right, my),
         Hit::Theme => {
             // se cambia en otro hilo: avisarle a todas las ventanas puede tardar
             std::thread::spawn(move || util::set_light_theme(!light));
@@ -469,14 +547,8 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
         }
         WM_APPBAR => {
             if wp as u32 == ABN_FULLSCREENAPP {
-                set_full(lp != 0);
+                set_full_win(hwnd, lp != 0);
             }
-            0
-        }
-        WM_DPICHANGED | WM_DISPLAYCHANGE => {
-            with(|b| b.dpi = ui::dpi_of(hwnd));
-            register_appbar(hwnd);
-            redraw(true);
             0
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),

@@ -2,7 +2,7 @@
 
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
-use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY};
+use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP};
@@ -39,14 +39,50 @@ pub fn dpi_of(h: HWND) -> f32 {
     unsafe { GetDpiForWindow(h).max(96) as f32 / 96.0 }
 }
 
-pub fn primary_monitor() -> MONITORINFO {
+fn info_of(mon: windows_sys::Win32::Graphics::Gdi::HMONITOR) -> MONITORINFO {
     unsafe {
-        let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
         let mut mi: MONITORINFO = std::mem::zeroed();
         mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
         GetMonitorInfoW(mon, &mut mi);
         mi
     }
+}
+
+/// el monitor donde esta el mouse
+pub fn cursor_monitor() -> MONITORINFO {
+    let (x, y) = cursor();
+    monitor_at(x, y)
+}
+
+pub fn monitor_at(x: i32, y: i32) -> MONITORINFO {
+    unsafe { info_of(MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST)) }
+}
+
+/// escala (1.0 = 100%) de un monitor
+pub fn dpi_of_monitor(m: &RECT) -> f32 {
+    unsafe {
+        let mon = MonitorFromPoint(POINT { x: m.left + 1, y: m.top + 1 }, MONITOR_DEFAULTTONEAREST);
+        let (mut dx, mut dy) = (96u32, 96u32);
+        if windows_sys::Win32::UI::HiDpi::GetDpiForMonitor(mon, windows_sys::Win32::UI::HiDpi::MDT_EFFECTIVE_DPI, &mut dx, &mut dy) == 0 {
+            dx.max(96) as f32 / 96.0
+        } else {
+            1.0
+        }
+    }
+}
+
+/// todos los monitores (rectangulo completo), el principal primero
+pub fn monitors() -> Vec<RECT> {
+    unsafe extern "system" fn cb(m: windows_sys::Win32::Graphics::Gdi::HMONITOR, _dc: windows_sys::Win32::Graphics::Gdi::HDC, _r: *mut RECT, l: isize) -> i32 {
+        let v = &mut *(l as *mut Vec<(bool, RECT)>);
+        let mi = info_of(m);
+        v.push((mi.dwFlags & 1 != 0, mi.rcMonitor));
+        1
+    }
+    let mut v: Vec<(bool, RECT)> = Vec::new();
+    unsafe { windows_sys::Win32::Graphics::Gdi::EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(cb), &mut v as *mut _ as isize) };
+    v.sort_by_key(|(p, r)| (!*p, r.left, r.top));
+    v.into_iter().map(|(_, r)| r).collect()
 }
 
 pub fn monitor_of(h: HWND) -> MONITORINFO {

@@ -74,6 +74,12 @@ pub fn hide() {
 /// Windows a veces la vuelve a mostrar (al reiniciar el Explorador, con la tecla Windows...): se vuelve a esconder
 pub fn keep_hidden() {
     let t = trays();
+    // tambien el "ocultar automaticamente", por si Windows lo quito
+    if let Some(&main) = t.first() {
+        if state_file().exists() && appbar_state(main) & ABS_AUTOHIDE == 0 {
+            set_autohide(main, true);
+        }
+    }
     for h in t {
         unsafe {
             if IsWindowVisible(h) != 0 {

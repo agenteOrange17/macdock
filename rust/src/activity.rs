@@ -77,7 +77,7 @@ pub fn open() {
         }
     };
     let d = ui::dpi_of(hwnd);
-    let mon = ui::primary_monitor().rcWork;
+    let mon = ui::cursor_monitor().rcWork;
     let (w, h) = (680.0 * d, 600.0 * d);
     with(|a| {
         a.open = true;

@@ -43,6 +43,7 @@ struct Sw {
     surface: Option<Surface>,
     rects: Vec<(f32, f32, f32, f32)>,
     origin: (i32, i32),
+    mon: windows_sys::Win32::Foundation::RECT,
 }
 
 thread_local! {
@@ -58,7 +59,7 @@ pub fn create() -> HWND {
     SW.with(|b| {
         *b.borrow_mut() = Some(Sw {
             hwnd, enabled: true, keys_on: false, inner_on: false, open: false, visible: false, groups: Vec::new(), sel: 0,
-            names: HashMap::new(), icons: HashMap::new(), surface: None, rects: Vec::new(), origin: (0, 0),
+            names: HashMap::new(), icons: HashMap::new(), surface: None, rects: Vec::new(), origin: (0, 0), mon: unsafe { std::mem::zeroed() },
         })
     });
     set_keys(true);
@@ -138,6 +139,7 @@ fn step(dir: i32) {
             // la app de antes (la primera es la que ya estas usando)
             s.sel = if dir > 0 { if n > 1 { 1 } else { 0 } } else { n - 1 };
             s.open = true;
+            s.mon = ui::cursor_monitor().rcMonitor;
             Some(true)
         } else {
             let n = s.groups.len() as i32;
@@ -245,8 +247,8 @@ fn draw() {
         if !s.open {
             return;
         }
-        let mi = ui::primary_monitor().rcMonitor;
-        let dpi = ui::dpi_of(s.hwnd);
+        let mi = s.mon;
+        let dpi = ui::dpi_of_monitor(&mi);
         let light = util::light_theme();
         let th = render::theme(light);
         let n = s.groups.len().max(1) as f32;

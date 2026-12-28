@@ -46,7 +46,7 @@ use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{CreateMutexW, OpenProcess, TerminateProcess, PROCESS_TERMINATE};
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
-use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows_sys::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::Shell::{
     SHAppBarMessage, ShellExecuteW, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABN_FULLSCREENAPP, ABE_BOTTOM, APPBARDATA,
@@ -67,6 +67,7 @@ const TIMER_ANIM: usize = 1;
 const TIMER_REFRESH: usize = 2;
 const TIMER_TASKBAR: usize = 3;
 const TIMER_TRASH: usize = 4;
+const TIMER_EDGE: usize = 5;
 const WM_APPBAR: u32 = WM_APP + 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -120,6 +121,8 @@ struct App {
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    // el monitor donde esta el dock ahorita (se pasa al que tenga el mouse abajo, como en Mac)
+    static CUR_MON: std::cell::Cell<RECT> = std::cell::Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 });
 }
 
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
@@ -178,7 +181,7 @@ fn main() {
         if hwnd.is_null() {
             return;
         }
-        let dpi = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+        let dpi = ui::dpi_of_monitor(&monitor_rect());
         let taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
         APP.with(|a| {
             *a.borrow_mut() = Some(App {
@@ -198,7 +201,9 @@ fn main() {
             SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, std::ptr::null_mut(), Some(win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
         ];
         with_app(|a| a.hooks = hooks);
-        SetTimer(hwnd, TIMER_TASKBAR, 2000, None); // la barra de Windows a veces reaparece: cada 2 s se revisa (casi no cuesta)
+        // la barra de Windows a veces reaparece: se esconde en cuanto aparece (aviso de Windows) y, por si acaso, se revisa cada segundo
+        SetTimer(hwnd, TIMER_TASKBAR, 1000, None);
+        setup_edge_timer(hwnd);
 
         SetTimer(hwnd, TIMER_TRASH, 20_000, None); // ¿papelera llena o vacia? (para su icono)
 
@@ -333,12 +338,69 @@ fn rebuild() {
 // ---------- dibujo ----------
 
 fn monitor_rect() -> RECT {
+    let r = CUR_MON.with(|c| c.get());
+    if r.right > r.left {
+        return r;
+    }
+    let p = primary_rect();
+    CUR_MON.with(|c| c.set(p));
+    p
+}
+
+fn primary_rect() -> RECT {
     unsafe {
         let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
         let mut mi: MONITORINFO = std::mem::zeroed();
         mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
         GetMonitorInfoW(mon, &mut mi);
         mi.rcMonitor
+    }
+}
+
+fn same_rect(a: &RECT, b: &RECT) -> bool {
+    a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom
+}
+
+/// con varios monitores: llevar el mouse hasta abajo en otro monitor pasa el dock alla (como en Mac)
+fn edge_check(hwnd: HWND) {
+    let (x, y) = ui::cursor();
+    let mon = ui::monitor_at(x, y).rcMonitor;
+    let cur = monitor_rect();
+    if same_rect(&mon, &cur) {
+        return;
+    }
+    let w = (mon.right - mon.left) as f32;
+    let at_bottom = y >= mon.bottom - 4 && (x as f32) >= mon.left as f32 + w * 0.15 && (x as f32) <= mon.right as f32 - w * 0.15;
+    if !at_bottom {
+        return;
+    }
+    let fg = unsafe { GetForegroundWindow() };
+    if winlist::is_fullscreen(fg) && same_rect(&ui::monitor_of(fg).rcMonitor, &mon) {
+        return; // en ese monitor hay un juego o video a pantalla completa
+    }
+    move_to_monitor(hwnd, mon);
+}
+
+fn move_to_monitor(hwnd: HWND, mon: RECT) {
+    CUR_MON.with(|c| c.set(mon));
+    with_app(|a| {
+        a.dpi = ui::dpi_of_monitor(&mon);
+        a.surface = None;
+        a.icon_cache.clear(); // iconos al tamaño de ese monitor
+    });
+    unsafe { register_appbar(hwnd) };
+    rebuild();
+    draw();
+}
+
+/// revisar la orilla solo si hay mas de un monitor (con uno solo no hace falta gastar nada)
+fn setup_edge_timer(hwnd: HWND) {
+    unsafe {
+        if ui::monitors().len() > 1 {
+            SetTimer(hwnd, TIMER_EDGE, 150, None);
+        } else {
+            KillTimer(hwnd, TIMER_EDGE);
+        }
     }
 }
 
@@ -752,10 +814,6 @@ fn set_full_hidden(hwnd: HWND, hide: bool) {
     }).unwrap_or(false);
     if changed {
         unsafe { ShowWindow(hwnd, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE }) };
-        // la barra de arriba tambien se quita, y Alt+Tab vuelve a ser el de Windows (para no sacarte del juego)
-        menubar::set_full(hide);
-        switcher::set_enabled(!hide);
-        macbuttons::set_paused(hide);
         if hide {
             with_app(|a| a.surface = None); // se suelta la memoria del dibujo mientras juegas
         } else {
@@ -772,6 +830,13 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
         return;
     }
     let Some(me) = with_app(|a| a.hwnd) else { return };
+    if event == EVENT_OBJECT_SHOW {
+        let c = winlist::class_of(hwnd);
+        if c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd" {
+            taskbar::keep_hidden(); // Windows volvio a mostrar su barra: se esconde de inmediato
+            return;
+        }
+    }
     if event == EVENT_OBJECT_NAMECHANGE {
         menubar::on_name_change(hwnd);
         return;
@@ -779,7 +844,12 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
     if event == EVENT_SYSTEM_FOREGROUND {
         // juego o video a pantalla completa: el dock se quita del camino
         let full = winlist::is_fullscreen(hwnd);
-        set_full_hidden(me, full);
+        let on_dock_monitor = !full || same_rect(&ui::monitor_of(hwnd).rcMonitor, &monitor_rect());
+        set_full_hidden(me, full && on_dock_monitor);
+        // la barra de arriba de ese monitor tambien se quita, y Alt+Tab vuelve a ser el de Windows (para no sacarte del juego)
+        menubar::set_full_for(hwnd, full);
+        switcher::set_enabled(!full);
+        macbuttons::set_paused(full);
         if full {
             // a un juego se le da prioridad (a navegadores y reproductores de video no hace falta)
             let pid = util::window_pid(hwnd);
@@ -855,6 +925,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     draw();
                 }
                 TIMER_TASKBAR => taskbar::keep_hidden(),
+                TIMER_EDGE => edge_check(hwnd),
                 TIMER_TRASH => {
                     if !with_app(|a| a.hidden_full).unwrap_or(true) {
                         refresh_trash(false);
@@ -870,9 +941,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             0
         }
-        WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+        WM_DISPLAYCHANGE => {
+            // se conecto o desconecto un monitor: si el del dock ya no esta, regresa al principal
+            let cur = monitor_rect();
+            if !ui::monitors().iter().any(|m| same_rect(m, &cur)) {
+                CUR_MON.with(|c| c.set(primary_rect()));
+            }
+            menubar::monitors_changed();
+            setup_edge_timer(hwnd);
+            taskbar::hide();
+            let mon = monitor_rect();
+            move_to_monitor(hwnd, mon);
+            0
+        }
+        WM_DPICHANGED | WM_SETTINGCHANGE => {
             with_app(|a| {
-                a.dpi = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+                a.dpi = ui::dpi_of_monitor(&monitor_rect());
                 a.light = util::light_theme();
                 a.icon_cache.clear();
             });

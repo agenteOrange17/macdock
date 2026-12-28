@@ -77,6 +77,7 @@ struct Spot {
     icons: IconCache,
     surface: Option<Surface>,
     row_rects: Vec<(f32, f32, f32, f32)>,
+    mon: windows_sys::Win32::Foundation::RECT,
 }
 
 thread_local! {
@@ -90,7 +91,7 @@ fn with<R>(f: impl FnOnce(&mut Spot) -> R) -> Option<R> {
 pub fn create() -> HWND {
     let hwnd = ui::layered_window("MacDockRustSpotlight", proc_, true);
     SPOT.with(|b| {
-        *b.borrow_mut() = Some(Spot { hwnd, open: false, input: LineInput::default(), rows: Vec::new(), sel: 0, icons: IconCache::new(64), surface: None, row_rects: Vec::new() })
+        *b.borrow_mut() = Some(Spot { hwnd, open: false, input: LineInput::default(), rows: Vec::new(), sel: 0, icons: IconCache::new(64), surface: None, row_rects: Vec::new(), mon: unsafe { std::mem::zeroed() } })
     });
     unsafe {
         if RegisterHotKey(hwnd, HK_SPOT, MOD_ALT | MOD_NOREPEAT, 0x20) == 0 {
@@ -111,6 +112,7 @@ pub fn toggle() {
 fn open() {
     let Some(h) = with(|s| {
         s.open = true;
+        s.mon = ui::cursor_monitor().rcMonitor;
         s.input.clear();
         s.sel = 0;
         s.hwnd
@@ -234,10 +236,10 @@ fn draw() {
         if !s.open {
             return false;
         }
-        let dpi = ui::dpi_of(s.hwnd);
+        let mi = s.mon;
+        let dpi = ui::dpi_of_monitor(&mi);
         let light = util::light_theme();
         let th = render::theme(light);
-        let mi = ui::primary_monitor().rcMonitor;
         let w = 680.0 * dpi;
         let top_h = 58.0 * dpi;
         let row_h = 46.0 * dpi;
