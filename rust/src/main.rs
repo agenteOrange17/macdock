@@ -361,7 +361,11 @@ fn rebuild() {
     let wins = winlist::app_windows();
     with_app(|a| {
         let old: HashMap<String, f32> = a.items.iter().map(|i| (i.launch.clone(), i.scale)).collect();
+        // lugar que tenia cada app abierta (no anclada): se queda en su lugar aunque la uses, como en Mac
+        let old_pos: HashMap<String, usize> =
+            a.items.iter().filter(|i| matches!(i.pin, Pin::None) && matches!(i.special, Special::No)).enumerate().map(|(n, i)| (i.launch.clone(), n)).collect();
         let mut items = load_pins();
+        let pinned = items.len();
         for w in &wins {
             if let Some(it) = items.iter_mut().find(|i| !i.exe.is_empty() && i.exe == w.exe) {
                 it.windows.push(w.hwnd);
@@ -370,6 +374,9 @@ fn rebuild() {
                 items.push(Item { name, launch: w.exe.clone(), exe: w.exe.clone(), pin: Pin::None, icon: None, windows: vec![w.hwnd], scale: 1.0, target: 1.0, special: Special::No });
             }
         }
+        // Windows da las ventanas de la mas reciente a la mas vieja; las que ya estaban conservan su orden
+        // y las nuevas van al final (a la derecha)
+        items[pinned..].sort_by_key(|i| old_pos.get(&i.launch).copied().unwrap_or(usize::MAX));
         if util::setting("pila_descargas", true) {
             items.push(Item {
                 name: "Descargas".into(), launch: "::downloads".into(), exe: String::new(), pin: Pin::None, icon: None,
