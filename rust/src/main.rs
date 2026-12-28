@@ -582,28 +582,40 @@ pub fn auto_theme_tick() {
 fn dock_options(hwnd: HWND) {
     use ui::MenuItem::*;
     let size = util::setting_num("tam_iconos", 48);
-    let items = [
-        Disabled("Tamaño de los iconos"),
+    // agrupado en submenus para que el menu no quede enorme
+    let sizes = [
         Checked(1, "Chicos", size == 40),
         Checked(2, "Medianos", size == 48),
         Checked(3, "Grandes", size == 60),
         Checked(4, "Muy grandes", size == 72),
-        Sep,
+    ];
+    let dock = [
         Checked(5, "Efecto lupa", util::setting("lupa", true)),
         Checked(6, "Ocultar cuando una ventana lo tape", util::setting("ocultar_dock", true)),
         Checked(7, "Reservar espacio (las ventanas no lo tapan)", util::setting("reservar_espacio", false)),
         Checked(8, "Pila de Descargas", util::setting("pila_descargas", true)),
-        Checked(13, "Con dos pantallas: el dock pasa a la que tenga el mouse abajo", util::setting("dock_sigue_mouse", true)),
-        Checked(14, "Abrir Finder en vez del Explorador", util::setting("finder_en_vez_explorador", false)),
-        Checked(15, "Menú de Mac al dar clic derecho en el escritorio (con iconos ocultos)", util::setting("menu_escritorio", true)),
+        Checked(13, "Con dos pantallas, seguir al mouse", util::setting("dock_sigue_mouse", true)),
+    ];
+    let desk = [
         Checked(16, "Ocultar iconos del escritorio", !desktopmenu::icons_visible()),
-        Sep,
-        Checked(9, "Esquinas activas (arriba-izq: ventanas, abajo-izq: escritorio)", util::setting("esquinas", false)),
-        Checked(10, "Modo claro de día, oscuro de noche", util::setting("tema_auto", false)),
+        Checked(15, "Menú de Mac con clic derecho (iconos ocultos)", util::setting("menu_escritorio", true)),
+        Checked(9, "Esquinas activas (arriba y abajo a la izquierda)", util::setting("esquinas", false)),
+    ];
+    let look = [
+        Checked(10, "Claro de día, oscuro de noche", util::setting("tema_auto", false)),
+        Checked(17, "Animaciones suaves (gasta un poco más)", util::animations()),
+    ];
+    let system = [
+        Checked(14, "Abrir Finder en vez del Explorador", util::setting("finder_en_vez_explorador", false)),
         Checked(11, "Apps en segundo plano en la barra de arriba", util::setting("bandeja_en_barra", true)),
-        Checked(12, "App Nap: apps sin usar en modo eficiencia (con batería)", util::setting("app_nap", true)),
-        Sep,
-        Checked(17, "Animaciones suaves (se ve más bonito, gasta un poco más)", util::animations()),
+        Checked(12, "App Nap con batería", util::setting("app_nap", true)),
+    ];
+    let items = [
+        Sub("Tamaño de los iconos", &sizes),
+        Sub("Dock", &dock),
+        Sub("Escritorio", &desk),
+        Sub("Apariencia", &look),
+        Sub("Sistema", &system),
     ];
     let (x, y) = ui::cursor();
     let id = ui::popup(hwnd, &items, x, y, false);
@@ -986,24 +998,37 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
         }
         items.push(Sep);
     }
-    items.push(Item(SPOT, "Spotlight (Alt + Espacio)"));
-    items.push(Item(PAD, "Launchpad (Alt + Shift + Espacio)"));
-    items.push(Item(FINDER, "Finder"));
-    items.push(Item(ACTIVITY, "Monitor de Actividad"));
-    items.push(Item(TURBO, "Turbo al jugar…"));
-    items.push(Item(OPTIMIZE, "Optimizar la compu…"));
-    items.push(Item(FOCUS, "Concentración (Pomodoro)"));
-    items.push(Item(CLOCK, "Reloj"));
-    items.push(Item(WIDGETS, "Widgets del escritorio…"));
-    items.push(Item(WALLPAPER, "Fondo de pantalla…"));
+    // lo demas va agrupado en submenus (como el dock clasico), para que el menu no quede enorme
+    let tools = [
+        Item(SPOT, "Spotlight (Alt + Espacio)"),
+        Item(PAD, "Launchpad (Alt + Shift + Espacio)"),
+        Item(FINDER, "Finder"),
+        Sep,
+        Item(FOCUS, "Concentración (Pomodoro)"),
+        Item(CLOCK, "Reloj"),
+        Item(WIDGETS, "Widgets del escritorio…"),
+        Item(WALLPAPER, "Fondo de pantalla…"),
+    ];
+    let perf = [
+        Item(ACTIVITY, "Monitor de Actividad"),
+        Item(OPTIMIZE, "Optimizar la compu…"),
+        Sep,
+        Checked(GAME, "Modo juego: el juego primero", util::setting("modo_juego", true)),
+        Item(TURBO, "Turbo al jugar…"),
+    ];
+    let opts = [
+        Item(OPTIONS, "Opciones del dock…"),
+        Sep,
+        Checked(MACBTN, "Botones de Mac en las ventanas", macbuttons::is_enabled()),
+        Item(MAC_APPS, "Elegir apps con botones de Mac…"),
+        Sep,
+        Checked(AUTO, "Abrir al iniciar Windows", auto),
+        Item(CLASSIC, "Cambiar al MacDock clásico"),
+    ];
+    items.push(Sub("Apps de MacDock", &tools));
+    items.push(Sub("Rendimiento", &perf));
+    items.push(Sub("Opciones", &opts));
     items.push(Sep);
-    items.push(Item(OPTIONS, "Opciones del dock…"));
-    items.push(Checked(MACBTN, "Botones de Mac en las ventanas", macbuttons::is_enabled()));
-    items.push(Item(MAC_APPS, "Elegir apps con botones de Mac…"));
-    items.push(Checked(GAME, "Modo juego: el juego primero (y alto rendimiento con cargador)", util::setting("modo_juego", true)));
-    items.push(Sep);
-    items.push(Checked(AUTO, "Abrir al iniciar Windows (en lugar del clásico)", auto));
-    items.push(Item(CLASSIC, "Cambiar al MacDock clásico"));
     items.push(Item(QUIT, "Salir y volver a la barra de Windows"));
     // el menu sale arriba del dock (antes se encimaba con los iconos)
     let (x, _) = ui::cursor();

@@ -155,6 +155,8 @@ pub enum MenuItem<'a> {
     Checked(usize, &'a str, bool),
     Disabled(&'a str),
     Sep,
+    /// opcion con flechita que abre otro menu al lado
+    Sub(&'a str, &'a [MenuItem<'a>]),
 }
 
 /// muestra un menu (con estilo de Mac) en (x, y) y devuelve lo elegido (0 = nada)
