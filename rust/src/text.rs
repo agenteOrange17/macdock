@@ -12,6 +12,7 @@ pub enum Face {
     Regular,
     Semibold,
     Icons, // Segoe Fluent Icons (Windows 11) o Segoe MDL2 Assets (Windows 10)
+    Fallback,
 }
 
 struct Fonts {
@@ -28,37 +29,21 @@ fn fonts_dir() -> std::path::PathBuf {
     std::path::Path::new(&win).join("Fonts")
 }
 
+// Inter (licencia libre SIL OFL): la misma letra estilo Mac del MacDock clasico, metida dentro del programa
+static INTER_REGULAR: &[u8] = include_bytes!("../../src/fonts/Inter-Regular.ttf");
+static INTER_SEMIBOLD: &[u8] = include_bytes!("../../src/fonts/Inter-SemiBold.ttf");
+
 fn load(face: Face) -> Option<Font> {
-    let names: &[&str] = match face {
-        Face::Regular => &["segoeui.ttf", "arial.ttf"],
-        Face::Semibold => &["seguisb.ttf", "segoeuib.ttf", "segoeui.ttf"],
-        Face::Icons => &["SegoeIcons.ttf", "segmdl2.ttf"],
+    let from_file = |names: &[&str]| {
+        names.iter().find_map(|n| std::fs::read(fonts_dir().join(n)).ok().and_then(|b| Font::from_bytes(b, FontSettings::default()).ok()))
     };
-    // la fuente Inter que instala el MacDock clasico (si esta), para que se vea igual que antes
-    let local = std::env::var("LOCALAPPDATA").map(std::path::PathBuf::from).ok();
-    let mut paths: Vec<std::path::PathBuf> = Vec::new();
-    if let Some(l) = &local {
-        let inter = match face {
-            Face::Regular => Some("Inter-Regular.ttf"),
-            Face::Semibold => Some("Inter-SemiBold.ttf"),
-            Face::Icons => None,
-        };
-        if let Some(n) = inter {
-            paths.push(l.join("MacDock").join(n));
-            paths.push(l.join("Microsoft").join("Windows").join("Fonts").join(n));
-        }
+    match face {
+        Face::Regular => Font::from_bytes(INTER_REGULAR, FontSettings::default()).ok().or_else(|| from_file(&["segoeui.ttf"])),
+        Face::Semibold => Font::from_bytes(INTER_SEMIBOLD, FontSettings::default()).ok().or_else(|| from_file(&["seguisb.ttf", "segoeui.ttf"])),
+        Face::Icons => from_file(&["SegoeIcons.ttf", "segmdl2.ttf"]),
+        // letras que Inter no tiene (otros idiomas, simbolos): las de Windows
+        Face::Fallback => from_file(&["segoeui.ttf", "arial.ttf"]),
     }
-    for n in names {
-        paths.push(fonts_dir().join(n));
-    }
-    for p in paths {
-        if let Ok(bytes) = std::fs::read(&p) {
-            if let Ok(f) = Font::from_bytes(bytes, FontSettings::default()) {
-                return Some(f);
-            }
-        }
-    }
-    None
 }
 
 fn with_glyph<R>(face: Face, ch: char, px: f32, f: impl FnOnce(&Metrics, &[u8]) -> R) -> Option<R> {
@@ -72,7 +57,7 @@ fn with_glyph<R>(face: Face, ch: char, px: f32, f: impl FnOnce(&Metrics, &[u8]) 
             }
             let font = fs.faces.get(&face)?.as_ref()?;
             // si la fuente no tiene esa letra (emoji, otros idiomas), se usa la normal
-            let g = if font.lookup_glyph_index(ch) == 0 && face != Face::Regular {
+            let g = if font.lookup_glyph_index(ch) == 0 && face != Face::Fallback {
                 None
             } else {
                 Some(font.rasterize(ch, px))
@@ -80,11 +65,11 @@ fn with_glyph<R>(face: Face, ch: char, px: f32, f: impl FnOnce(&Metrics, &[u8]) 
             let g = match g {
                 Some(g) => g,
                 None => {
-                    if !fs.faces.contains_key(&Face::Regular) {
-                        let loaded = load(Face::Regular);
-                        fs.faces.insert(Face::Regular, loaded);
+                    if !fs.faces.contains_key(&Face::Fallback) {
+                        let loaded = load(Face::Fallback);
+                        fs.faces.insert(Face::Fallback, loaded);
                     }
-                    fs.faces.get(&Face::Regular)?.as_ref()?.rasterize(ch, px)
+                    fs.faces.get(&Face::Fallback)?.as_ref()?.rasterize(ch, px)
                 }
             };
             // no juntar memoria sin fin (titulos de ventanas cambian mucho)

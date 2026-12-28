@@ -15,6 +15,8 @@ mod icons;
 mod input;
 mod launchpad;
 mod lnk;
+mod macbuttons;
+mod menu;
 mod menubar;
 mod render;
 mod shell;
@@ -200,6 +202,7 @@ fn main() {
         switcher::create();
         spotlight::create();
         launchpad::create();
+        macbuttons::create(util::setting("botones_mac", true));
         watch_titles(GetForegroundWindow());
 
         let mut msg: MSG = std::mem::zeroed();
@@ -561,6 +564,7 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
     const CLASSIC: usize = 22;
     const SPOT: usize = 23;
     const PAD: usize = 24;
+    const MACBTN: usize = 25;
     let info = item.and_then(|i| {
         with_app(|a| a.items.get(i).map(|it| (it.name.clone(), it.windows.clone(), it.pin.clone(), it.special))).flatten()
     });
@@ -593,6 +597,7 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
     }
     items.push(Item(SPOT, "Spotlight (Alt + Espacio)"));
     items.push(Item(PAD, "Launchpad (Alt + Shift + Espacio)"));
+    items.push(Checked(MACBTN, "Botones de Mac en las ventanas", macbuttons::is_enabled()));
     items.push(Sep);
     items.push(Checked(AUTO, "Abrir al iniciar Windows (en lugar del clásico)", auto));
     items.push(Item(CLASSIC, "Cambiar al MacDock clásico"));
@@ -623,6 +628,11 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
             SPOT => spotlight::toggle(),
             PAD => launchpad::toggle(),
             AUTO => set_autostart(!auto),
+            MACBTN => {
+                let on = !macbuttons::is_enabled();
+                macbuttons::set_enabled(on);
+                util::set_setting("botones_mac", on);
+            }
             QUIT => {
                 DestroyWindow(hwnd);
             }
@@ -724,6 +734,7 @@ fn set_full_hidden(hwnd: HWND, hide: bool) {
         // la barra de arriba tambien se quita, y Alt+Tab vuelve a ser el de Windows (para no sacarte del juego)
         menubar::set_full(hide);
         switcher::set_enabled(!hide);
+        macbuttons::set_paused(hide);
         if hide {
             with_app(|a| a.surface = None); // se suelta la memoria del dibujo mientras juegas
         } else {
@@ -832,6 +843,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             });
             register_appbar(hwnd);
             menubar::refresh_theme();
+            macbuttons::refresh_theme();
             rebuild();
             draw();
             0
@@ -845,6 +857,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_DESTROY => {
             menubar::destroy();
+            macbuttons::shutdown(); // las ventanas vuelven a tener sus bordes de Windows
             let mut abd = appbar_data(hwnd);
             SHAppBarMessage(ABM_REMOVE, &mut abd);
             if let Some(hooks) = with_app(|a| std::mem::take(&mut a.hooks)) {

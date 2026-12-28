@@ -175,3 +175,25 @@ pub fn log(msg: &str) {
         let _ = writeln!(f, "{}", msg);
     }
 }
+
+/// ajustes de la version Rust: %LOCALAPPDATA%\MacDock\rust-ajustes.txt (lineas "clave=valor")
+pub fn setting(key: &str, default: bool) -> bool {
+    let Ok(s) = std::fs::read_to_string(data_dir().join("rust-ajustes.txt")) else { return default };
+    for l in s.lines() {
+        if let Some((k, v)) = l.split_once('=') {
+            if k.trim() == key {
+                return v.trim() == "1";
+            }
+        }
+    }
+    default
+}
+
+pub fn set_setting(key: &str, on: bool) {
+    let path = data_dir().join("rust-ajustes.txt");
+    let s = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut lines: Vec<String> = s.lines().filter(|l| l.split_once('=').map(|(k, _)| k.trim() != key).unwrap_or(true)).map(String::from).collect();
+    lines.push(format!("{}={}", key, on as u8));
+    let _ = std::fs::create_dir_all(data_dir());
+    let _ = std::fs::write(path, lines.join("\n") + "\n");
+}

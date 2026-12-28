@@ -107,3 +107,14 @@ pub fn is_fullscreen(h: HWND) -> bool {
         covers && !(IsZoomed(h) != 0 && style & WS_CAPTION == WS_CAPTION)
     }
 }
+
+/// ¿el programa esta en una carpeta de juegos? (Steam, Epic, Riot, Xbox...)
+pub fn is_game_path(path: &str) -> bool {
+    let p = path.to_lowercase();
+    const DIRS: [&str; 14] = [
+        "\\steamapps\\common\\", "\\epic games\\", "\\riot games\\", "\\xboxgames\\", "\\modifiablewindowsapps\\",
+        "\\gog galaxy\\games\\", "\\gog games\\", "\\ea games\\", "\\ubisoft game launcher\\games\\", "\\rockstar games\\",
+        "\\roblox\\versions\\", "\\amazon games\\library\\", "\\battle.net\\games\\", "\\itch\\apps\\",
+    ];
+    DIRS.iter().any(|d| p.contains(d))
+}

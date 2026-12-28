@@ -114,25 +114,9 @@ pub enum MenuItem<'a> {
     Sep,
 }
 
-/// muestra un menu en (x, y) y devuelve lo elegido (0 = nada)
+/// muestra un menu (con estilo de Mac) en (x, y) y devuelve lo elegido (0 = nada)
 pub fn popup(owner: HWND, items: &[MenuItem], x: i32, y: i32, from_top: bool) -> usize {
-    unsafe {
-        let m = CreatePopupMenu();
-        for it in items {
-            match it {
-                MenuItem::Item(id, t) => { AppendMenuW(m, MF_STRING, *id, wide(t).as_ptr()); }
-                MenuItem::Checked(id, t, on) => { AppendMenuW(m, MF_STRING | if *on { MF_CHECKED } else { 0 }, *id, wide(t).as_ptr()); }
-                MenuItem::Disabled(t) => { AppendMenuW(m, MF_STRING | MF_GRAYED, 0, wide(t).as_ptr()); }
-                MenuItem::Sep => { AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null()); }
-            }
-        }
-        SetForegroundWindow(owner);
-        let align = if from_top { TPM_TOPALIGN } else { TPM_BOTTOMALIGN };
-        let cmd = TrackPopupMenu(m, TPM_RETURNCMD | align | TPM_LEFTALIGN | TPM_RIGHTBUTTON, x, y, 0, owner, std::ptr::null()) as usize;
-        PostMessageW(owner, WM_NULL, 0, 0);
-        DestroyMenu(m);
-        cmd
-    }
+    crate::menu::popup(owner, items, x, y, from_top)
 }
 
 // ---------- acomodar ventanas (como el menu "Ventana" de macOS) ----------
