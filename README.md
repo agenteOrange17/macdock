@@ -176,6 +176,7 @@ Va por partes:
 10. **Ya está:** menú de Mac al dar clic derecho en el escritorio (cuando los iconos están ocultos) y opción para ocultar los iconos del escritorio.
 11. **Ya está:** Servicios de Windows (en Optimizar): lista revisada de servicios que se pueden apagar sin romper nada, explicados en simple; se guarda cómo estaba cada uno y se puede regresar todo.
 12. **Ya está:** turbo al jugar: las apps que dejaste abiertas de fondo van en modo eficiencia y sueltan memoria para el juego (nunca las que suenan, los launchers ni los programas de teclado y mouse), y, si lo activas en Servicios, se pausan la búsqueda, las actualizaciones y las descargas de fondo de Windows mientras juegas. Todo regresa solo al terminar. En **Turbo al jugar…** (clic derecho en el dock o Spotlight) eliges para cada app abierta si se frena, se deja normal o se cierra al empezar a jugar.
+13. **Ya está:** los fondos de MacDock (aurora, universo pixel, ciudad neón, azotea con gato y ciudad con montaña) los dibuja la versión Rust por sí misma, con sus 4 versiones según la hora, igual que el clásico; y "Volver a mi fondo anterior".
 
 Usa las mismas apps ancladas que el clásico, así que al cambiar no tienes que acomodar nada otra vez.
 

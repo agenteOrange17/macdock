@@ -46,6 +46,7 @@ mod turbo;
 mod ui;
 mod util;
 mod wallpaper;
+mod wallscenes;
 mod widgets;
 mod winlist;
 
