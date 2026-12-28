@@ -197,3 +197,71 @@ pub fn set_setting(key: &str, on: bool) {
     let _ = std::fs::create_dir_all(data_dir());
     let _ = std::fs::write(path, lines.join("\n") + "\n");
 }
+
+// ---------- registro: listas y valores binarios (tambien de todo el equipo, solo lectura) ----------
+
+pub fn reg_root(machine: bool) -> HKEY {
+    if machine { windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER }
+}
+
+/// todos los valores de texto de una llave: (nombre, valor)
+pub fn reg_string_values(machine: bool, key: &str) -> Vec<(String, String)> {
+    use windows_sys::Win32::System::Registry::{RegEnumValueW, REG_EXPAND_SZ};
+    let mut out = Vec::new();
+    unsafe {
+        let mut hk: HKEY = std::ptr::null_mut();
+        if RegOpenKeyExW(reg_root(machine), wide(key).as_ptr(), 0, KEY_READ, &mut hk) != 0 {
+            return out;
+        }
+        let mut i = 0;
+        loop {
+            let mut name = vec![0u16; 512];
+            let mut nlen = name.len() as u32;
+            let mut data = vec![0u8; 4096];
+            let mut dlen = data.len() as u32;
+            let mut kind = 0u32;
+            let r = RegEnumValueW(hk, i, name.as_mut_ptr(), &mut nlen, std::ptr::null(), &mut kind, data.as_mut_ptr(), &mut dlen);
+            if r != 0 {
+                break;
+            }
+            if kind == REG_SZ || kind == REG_EXPAND_SZ {
+                let w: Vec<u16> = data[..dlen as usize].chunks(2).map(|c| u16::from_le_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect();
+                out.push((from_wide(&name[..nlen as usize]), from_wide(&w)));
+            }
+            i += 1;
+        }
+        RegCloseKey(hk);
+    }
+    out
+}
+
+pub fn reg_get_binary(machine: bool, key: &str, name: &str) -> Option<Vec<u8>> {
+    unsafe {
+        let mut hk: HKEY = std::ptr::null_mut();
+        if RegOpenKeyExW(reg_root(machine), wide(key).as_ptr(), 0, KEY_READ, &mut hk) != 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; 64];
+        let mut size = buf.len() as u32;
+        let mut kind = 0u32;
+        let r = RegQueryValueExW(hk, wide(name).as_ptr(), std::ptr::null(), &mut kind, buf.as_mut_ptr(), &mut size);
+        RegCloseKey(hk);
+        if r == 0 {
+            buf.truncate(size as usize);
+            Some(buf)
+        } else {
+            None
+        }
+    }
+}
+
+pub fn reg_set_binary(key: &str, name: &str, data: &[u8]) {
+    unsafe {
+        let mut hk: HKEY = std::ptr::null_mut();
+        if RegCreateKeyExW(HKEY_CURRENT_USER, wide(key).as_ptr(), 0, std::ptr::null(), 0, KEY_WRITE, std::ptr::null(), &mut hk, std::ptr::null_mut()) != 0 {
+            return;
+        }
+        RegSetValueExW(hk, wide(name).as_ptr(), 0, windows_sys::Win32::System::Registry::REG_BINARY, data.as_ptr(), data.len() as u32);
+        RegCloseKey(hk);
+    }
+}

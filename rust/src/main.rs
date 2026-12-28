@@ -11,17 +11,22 @@
 
 mod activity;
 mod applist;
+mod banner;
 mod calc;
+mod clockapp;
 mod controlcenter;
+mod focus;
 mod gamemode;
 mod icons;
 mod input;
 mod launchpad;
 mod lnk;
 mod macbuttons;
+mod macwin;
 mod menu;
 mod menubar;
 mod notifcenter;
+mod optimize;
 mod procs;
 mod render;
 mod shell;
@@ -68,6 +73,18 @@ const TIMER_REFRESH: usize = 2;
 const TIMER_TASKBAR: usize = 3;
 const TIMER_TRASH: usize = 4;
 const TIMER_EDGE: usize = 5;
+const TIMER_WATCH: usize = 6;
+const WM_BANNER_CLEANED: u32 = WM_APP + 50;
+
+static DOCK_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// desde otro hilo: avisar que la limpieza semanal libero espacio
+pub fn post_banner_cleaned(mb: usize) {
+    let h = DOCK_HWND.load(std::sync::atomic::Ordering::SeqCst);
+    if h != 0 {
+        unsafe { PostMessageW(h as HWND, WM_BANNER_CLEANED, mb, 0) };
+    }
+}
 const WM_APPBAR: u32 = WM_APP + 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -191,8 +208,10 @@ fn main() {
             })
         });
 
+        DOCK_HWND.store(hwnd as usize, std::sync::atomic::Ordering::SeqCst);
         taskbar::hide();
         gamemode::fix_leftover();
+        focus::fix_leftover();
         register_appbar(hwnd);
         // Windows avisa cuando una ventana aparece, desaparece, se cierra o cambia la ventana activa
         let hooks = vec![
@@ -216,6 +235,8 @@ fn main() {
         spotlight::create();
         launchpad::create();
         macbuttons::create(util::setting("botones_mac", true));
+        clockapp::init(); // para que las alarmas suenen aunque no abras el Reloj
+        SetTimer(hwnd, TIMER_WATCH, 30_000, None); // avisos de apps pesadas y limpieza semanal
         watch_titles(GetForegroundWindow());
 
         let mut msg: MSG = std::mem::zeroed();
@@ -637,6 +658,9 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
     const MACBTN: usize = 25;
     const ACTIVITY: usize = 26;
     const GAME: usize = 27;
+    const OPTIMIZE: usize = 28;
+    const FOCUS: usize = 29;
+    const CLOCK: usize = 30;
     let info = item.and_then(|i| {
         with_app(|a| a.items.get(i).map(|it| (it.name.clone(), it.windows.clone(), it.pin.clone(), it.special))).flatten()
     });
@@ -670,6 +694,9 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
     items.push(Item(SPOT, "Spotlight (Alt + Espacio)"));
     items.push(Item(PAD, "Launchpad (Alt + Shift + Espacio)"));
     items.push(Item(ACTIVITY, "Monitor de Actividad"));
+    items.push(Item(OPTIMIZE, "Optimizar la compu…"));
+    items.push(Item(FOCUS, "Concentración (Pomodoro)"));
+    items.push(Item(CLOCK, "Reloj"));
     items.push(Sep);
     items.push(Checked(MACBTN, "Botones de Mac en las ventanas", macbuttons::is_enabled()));
     items.push(Checked(GAME, "Modo juego: el juego primero (y alto rendimiento con cargador)", util::setting("modo_juego", true)));
@@ -704,6 +731,9 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
             PAD => launchpad::toggle(),
             AUTO => set_autostart(!auto),
             ACTIVITY => activity::open(),
+            OPTIMIZE => optimize::open(),
+            FOCUS => focus::open(),
+            CLOCK => clockapp::open(),
             GAME => {
                 let on = !util::setting("modo_juego", true);
                 util::set_setting("modo_juego", on);
@@ -850,6 +880,7 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
         menubar::set_full_for(hwnd, full);
         switcher::set_enabled(!full);
         macbuttons::set_paused(full);
+        banner::set_quiet(full);
         if full {
             // a un juego se le da prioridad (a navegadores y reproductores de video no hace falta)
             let pid = util::window_pid(hwnd);
@@ -926,6 +957,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 TIMER_TASKBAR => taskbar::keep_hidden(),
                 TIMER_EDGE => edge_check(hwnd),
+                TIMER_WATCH => {
+                    let paused = with_app(|a| a.hidden_full).unwrap_or(false);
+                    optimize::watchdog_tick(paused);
+                }
                 TIMER_TRASH => {
                     if !with_app(|a| a.hidden_full).unwrap_or(true) {
                         refresh_trash(false);
@@ -967,6 +1002,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             draw();
             0
         }
+        WM_BANNER_CLEANED => {
+            banner::show("Limpieza semanal lista", &format!("Se liberaron {} MB de archivos temporales viejos", wp), '\u{E74D}', banner::OnClick::Optimize);
+            0
+        }
         WM_QUERYENDSESSION => 1,
         WM_ENDSESSION => {
             if wp != 0 {
@@ -986,6 +1025,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     UnhookWinEvent(h);
                 }
             }
+            focus::fix_leftover(); // si estabas concentrado, se quita el No molestar
             taskbar::restore();
             PostQuitMessage(0);
             0

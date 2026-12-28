@@ -31,6 +31,7 @@ enum Hit {
     Battery,
     Clock,
     Control,
+    Focus,
 }
 
 struct BarWin {
@@ -246,9 +247,17 @@ pub fn refresh_theme() {
     redraw(true);
 }
 
+/// la Concentracion cambio (cada segundo mientras corre): redibujar el tiempo de la barra
+pub fn refresh_status() {
+    redraw(false);
+}
+
 fn redraw(force: bool) {
     let bat = sysinfo::battery();
-    let clock = sysinfo::clock_text();
+    let clock = match crate::focus::status() {
+        Some(st) => format!("{}\u{1}{}", sysinfo::clock_text(), st),
+        None => sysinfo::clock_text(),
+    };
     with(|b| {
         let (app, title, light, net) = (b.app.clone(), b.title.clone(), b.light, b.net);
         for win in b.wins.iter_mut() {
@@ -305,6 +314,10 @@ fn draw_one(b: &mut BarWin, app_name: &str, title: &str, light: bool, net: (bool
 
     // derecha, de derecha a izquierda
     let mut rx = wf - 14.0 * s;
+    let (clock, focus) = match clock.split_once('\u{1}') {
+        Some((c, f)) => (c, Some(f)),
+        None => (clock, None),
+    };
     let cw = text::measure(Face::Regular, clock, fs);
     rx -= cw;
     text::draw_mid(pm, Face::Regular, clock, rx, 0.0, hf, fs, th.fg);
@@ -324,6 +337,17 @@ fn draw_one(b: &mut BarWin, app_name: &str, title: &str, light: bool, net: (bool
     render::fill_circle(pm, rx + dd / 2.0 + 0.8 * s, cy0 + cch - ph / 2.0, dd / 2.0, th.fg);
     hits.push(((rx - 6.0 * s, 0.0, ccw + 12.0 * s, hf), Hit::Control));
     rx -= 16.0 * s;
+
+    // Concentracion corriendo: el tiempo que queda, en rojo como un tomatito
+    if let Some(f) = focus {
+        let fw = text::measure(Face::Semibold, f, fs);
+        let pill = (rx - fw - 30.0 * s, hf / 2.0 - 9.0 * s, fw + 28.0 * s, 18.0 * s);
+        render::fill_rounded(pm, pill, 9.0 * s, [255, 69, 58, 230]);
+        render::fill_circle(pm, pill.0 + 10.0 * s, hf / 2.0, 3.5 * s, [255, 255, 255, 255]);
+        text::draw_mid(pm, Face::Semibold, f, pill.0 + 18.0 * s, 0.0, hf, fs, [255, 255, 255, 255]);
+        hits.push(((pill.0, 0.0, pill.2, hf), Hit::Focus));
+        rx = pill.0 - 14.0 * s;
+    }
 
     let icon = 14.0 * s;
     if let Some(bt) = bat {
@@ -413,6 +437,7 @@ fn system_menu(hwnd: HWND, x: i32, y: i32) {
         Sep,
         Item(3, "Configuración"),
         Item(10, "Monitor de Actividad"),
+        Item(11, "Optimizar la compu…"),
         Item(4, "Administrador de tareas"),
         Sep,
         Item(5, "Suspender"),
@@ -428,6 +453,7 @@ fn system_menu(hwnd: HWND, x: i32, y: i32) {
         3 => ui::open("ms-settings:"),
         4 => ui::open("taskmgr.exe"),
         10 => crate::activity::open(),
+        11 => crate::optimize::open(),
         5 => unsafe {
             SetSuspendState(0, 0, 0);
         },
@@ -506,6 +532,7 @@ fn click(hwnd: HWND, x: f32) {
         Hit::Window => window_menu(hwnd, fg, mx, my),
         Hit::Clock => crate::notifcenter::toggle(right, my),
         Hit::Net | Hit::Volume | Hit::Battery | Hit::Control => crate::controlcenter::toggle(right, my),
+        Hit::Focus => crate::focus::open(),
         Hit::Theme => {
             // se cambia en otro hilo: avisarle a todas las ventanas puede tardar
             std::thread::spawn(move || util::set_light_theme(!light));
@@ -526,6 +553,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
                     // cada minuto: reloj, bateria y red
                     let net = sysinfo::network();
                     with(|b| b.net = net);
+                    crate::clockapp::check_alarms();
                     redraw(false);
                     SetTimer(hwnd, TIMER_CLOCK, sysinfo::ms_to_next_minute(), None);
                 }
