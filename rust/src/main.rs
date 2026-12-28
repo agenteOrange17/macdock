@@ -16,6 +16,7 @@ mod banner;
 mod calc;
 mod clockapp;
 mod controlcenter;
+mod desktopmenu;
 mod finder;
 mod focus;
 mod gamemode;
@@ -82,10 +83,13 @@ const TIMER_TRASH: usize = 4;
 const TIMER_EDGE: usize = 5;
 const TIMER_WATCH: usize = 6;
 const TIMER_SLIDE: usize = 7;
+const TIMER_RMB: usize = 8;
 
 thread_local! {
     // tamaño de iconos y lupa (Opciones del dock)
     static OPTS: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((48.0, 1.65)) };
+    // menu del escritorio: si esta revisando el boton derecho del mouse
+    static RMB_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     // esquinas activas: cuantas revisiones lleva el mouse en una esquina (para no dispararla por accidente)
     static CORNER: std::cell::Cell<(u8, u32)> = const { std::cell::Cell::new((0, 0)) };
 }
@@ -577,6 +581,8 @@ fn dock_options(hwnd: HWND) {
         Checked(8, "Pila de Descargas", util::setting("pila_descargas", true)),
         Checked(13, "Con dos pantallas: el dock pasa a la que tenga el mouse abajo", util::setting("dock_sigue_mouse", true)),
         Checked(14, "Abrir Finder en vez del Explorador", util::setting("finder_en_vez_explorador", false)),
+        Checked(15, "Menú de Mac al dar clic derecho en el escritorio (con iconos ocultos)", util::setting("menu_escritorio", true)),
+        Checked(16, "Ocultar iconos del escritorio", !desktopmenu::icons_visible()),
         Sep,
         Checked(9, "Esquinas activas (arriba-izq: ventanas, abajo-izq: escritorio)", util::setting("esquinas", false)),
         Checked(10, "Modo claro de día, oscuro de noche", util::setting("tema_auto", false)),
@@ -592,6 +598,8 @@ fn dock_options(hwnd: HWND) {
         7 => util::set_setting("reservar_espacio", !util::setting("reservar_espacio", false)),
         8 => util::set_setting("pila_descargas", !util::setting("pila_descargas", true)),
         14 => util::set_setting("finder_en_vez_explorador", !util::setting("finder_en_vez_explorador", false)),
+        15 => util::set_setting("menu_escritorio", !util::setting("menu_escritorio", true)),
+        16 => desktopmenu::toggle_icons(),
         13 => {
             let on = !util::setting("dock_sigue_mouse", true);
             util::set_setting("dock_sigue_mouse", on);
@@ -1255,12 +1263,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     update_targets();
                     draw();
                 }
-                TIMER_TASKBAR => taskbar::keep_hidden(),
+                TIMER_TASKBAR => {
+                    taskbar::keep_hidden();
+                    // menu de Mac en el escritorio: revisar el boton derecho solo si hace falta
+                    let want = !with_app(|a| a.hidden_full).unwrap_or(true) && desktopmenu::wanted();
+                    if want != RMB_ON.with(|r| r.get()) {
+                        RMB_ON.with(|r| r.set(want));
+                        if want {
+                            SetTimer(hwnd, TIMER_RMB, 40, None);
+                        } else {
+                            KillTimer(hwnd, TIMER_RMB);
+                        }
+                    }
+                }
+                TIMER_RMB => desktopmenu::tick(hwnd),
                 TIMER_EDGE => edge_check(hwnd),
                 TIMER_SLIDE => slide_step(hwnd),
                 TIMER_WATCH => {
                     let paused = with_app(|a| a.hidden_full).unwrap_or(false);
                     optimize::watchdog_tick(paused);
+                    if !paused {
+                        switcher::retry(); // por si el programa que tenia Alt+Tab ya lo solto
+                    }
                     appnap::tick(paused);
                 }
                 TIMER_TRASH => {

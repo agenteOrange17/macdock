@@ -173,6 +173,7 @@ Va por partes:
 7. **Ya está:** Opciones del dock (tamaño de iconos, lupa, esconderse cuando una ventana lo tapa, reservar espacio), pila de Descargas, esquinas activas, modo claro de día y oscuro de noche, "Nueva ventana" y "Cerrar todas", y elegir qué apps llevan botones de Mac.
 8. **Ya está:** apps en segundo plano (bandeja) en la barra de arriba, de un solo color como en Mac, y App Nap: con batería, las apps que no usas van en modo eficiencia (nunca la que usas, las que suenan ni juegos).
 9. **Ya está:** Finder (barra lateral, iconos con miniaturas o lista, buscador, nueva carpeta, cambiar nombre, papelera) con Vista rápida (Espacio).
+10. **Ya está:** menú de Mac al dar clic derecho en el escritorio (cuando los iconos están ocultos) y opción para ocultar los iconos del escritorio.
 
 Usa las mismas apps ancladas que el clásico, así que al cambiar no tienes que acomodar nada otra vez.
 

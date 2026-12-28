@@ -72,8 +72,9 @@ fn set_keys(on: bool) {
             let a = RegisterHotKey(s.hwnd, HK_NEXT, MOD_ALT, 0x09) != 0;
             let b = RegisterHotKey(s.hwnd, HK_PREV, MOD_ALT | MOD_SHIFT, 0x09) != 0;
             s.keys_on = a || b;
-            if !a {
-                util::log("No se pudo apartar Alt+Tab (otro programa lo usa): se queda el de Windows.");
+            thread_local! { static WARNED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+            if !a && !WARNED.with(|w| w.replace(true)) {
+                util::log("No se pudo apartar Alt+Tab (otro programa lo usa): se queda el de Windows. Se vuelve a intentar cada 30 s.");
             }
         } else if !on && s.keys_on {
             UnregisterHotKey(s.hwnd, HK_NEXT);
@@ -97,6 +98,14 @@ fn set_inner(on: bool) {
             }
         }
     });
+}
+
+/// cada 30 s: si Alt+Tab no se pudo apartar (otro programa lo tenia), se intenta otra vez
+pub fn retry() {
+    let need = with(|s| s.enabled && !s.keys_on).unwrap_or(false);
+    if need {
+        set_keys(true);
+    }
 }
 
 /// el dock avisa: en juegos/pantalla completa, Alt+Tab vuelve a ser el de Windows
