@@ -704,6 +704,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
             menu_at(hwnd, x, y, kind);
             0
         }
+        WM_DPICHANGED => 0, // otra escala de pantalla: el dibujo ya va al tamaño correcto
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }

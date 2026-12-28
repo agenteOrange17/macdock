@@ -720,6 +720,7 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
             }
             0
         }
+        WM_DPICHANGED => 0, // otra escala de pantalla: el dibujo ya va al tamaño correcto
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }
@@ -812,6 +813,7 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: usize, lp: isiz
             0
         }
         WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
+        WM_DPICHANGED => 0, // otra escala de pantalla: el dibujo ya va al tamaño correcto
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }

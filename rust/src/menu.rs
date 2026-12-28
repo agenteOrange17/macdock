@@ -323,6 +323,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
             0
         }
         WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
+        WM_DPICHANGED => 0, // otra escala de pantalla: el dibujo ya va al tamaño correcto
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }

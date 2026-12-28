@@ -95,11 +95,16 @@ pub fn tray_setting_changed() {
 }
 
 fn make_windows() {
-    for mon in ui::monitors() {
+    let mons = ui::monitors();
+    util::log(&format!("barra de arriba: {} pantalla(s) {:?}", mons.len(), mons.iter().map(|m| (m.left, m.top, m.right, m.bottom)).collect::<Vec<_>>()));
+    for mon in mons {
         let hwnd = ui::layered_window("MacDockRustBar", proc_, false);
         if hwnd.is_null() {
+            util::log("barra de arriba: no se pudo crear la ventana");
             continue;
         }
+        // se pone de una vez en su pantalla (antes de dibujar), para que tome la escala de esa pantalla
+        unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), mon.left, mon.top, 1, 1, SWP_NOZORDER | SWP_NOACTIVATE) };
         let dpi = ui::dpi_of_monitor(&mon);
         with(|b| b.wins.push(BarWin { hwnd, mon, dpi, full: false, surface: None, hits: Vec::new(), last_key: String::new() }));
         unsafe {
@@ -622,6 +627,9 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
             1
         }
         WM_APPBAR => 0, // el aviso de pantalla completa de Windows se equivoca a veces: lo revisa MacDock
+        // al pasar a una pantalla con otra escala, Windows cambiaria el tamaño de la ventana y se borraria el dibujo:
+        // MacDock dibuja cada barra al tamaño de su pantalla, asi que se ignora
+        WM_DPICHANGED => 0,
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }
