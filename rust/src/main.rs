@@ -42,6 +42,7 @@ mod sysinfo;
 mod taskbar;
 mod text;
 mod trayapps;
+mod turbo;
 mod ui;
 mod util;
 mod wallpaper;
@@ -926,6 +927,7 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
     const PAD: usize = 24;
     const MACBTN: usize = 25;
     const ACTIVITY: usize = 26;
+    const TURBO: usize = 61;
     const GAME: usize = 27;
     const OPTIMIZE: usize = 28;
     const FOCUS: usize = 29;
@@ -975,6 +977,7 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
     items.push(Item(PAD, "Launchpad (Alt + Shift + Espacio)"));
     items.push(Item(FINDER, "Finder"));
     items.push(Item(ACTIVITY, "Monitor de Actividad"));
+    items.push(Item(TURBO, "Turbo al jugar…"));
     items.push(Item(OPTIMIZE, "Optimizar la compu…"));
     items.push(Item(FOCUS, "Concentración (Pomodoro)"));
     items.push(Item(CLOCK, "Reloj"));
@@ -1016,6 +1019,7 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
             PAD => launchpad::toggle(),
             AUTO => set_autostart(!auto),
             ACTIVITY => activity::open(),
+            TURBO => turbo::open(),
             OPTIONS => dock_options(hwnd),
             FINDER => finder::open(None),
             MAC_APPS => {

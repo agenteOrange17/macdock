@@ -53,6 +53,11 @@ const KEEP: &[&str] = &[
     "amdrssrcext.exe", "msiafterburner.exe", "rtss.exe",
 ];
 
+/// ¿este programa nunca se frena ni se cierra al jugar?
+pub fn always_kept(file: &str) -> bool {
+    KEEP.contains(&file) || crate::procs::CRITICAL.contains(&file)
+}
+
 struct Gm {
     pid: u32,
     saved_plan: Option<GUID>,
@@ -207,6 +212,7 @@ fn calm_background() {
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into()).to_lowercase();
     let sounding = sysctl::audible_pids();
     let sounding_paths: HashSet<String> = sounding.iter().map(|p| util::process_path(*p).to_lowercase()).collect();
+    let choices = crate::turbo::choices();
     let mut want: HashMap<u32, String> = HashMap::new();
     for g in crate::procs::Sampler::new().sample() {
         let path = g.path.to_lowercase();
@@ -217,8 +223,8 @@ fn calm_background() {
             continue; // el juego y sus ayudantes
         }
         let file = std::path::Path::new(&path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-        if KEEP.contains(&file.as_str()) || crate::procs::CRITICAL.contains(&file.as_str()) {
-            continue;
+        if always_kept(&file) || choices.get(&file).map(|c| *c != crate::turbo::Choice::Calm).unwrap_or(false) {
+            continue; // las que elegiste dejar normales (o cerrar) no se frenan
         }
         for pid in g.pids {
             if pid != game_pid && !sounding.contains(&pid) {
@@ -393,8 +399,37 @@ pub fn boost(pid: u32) {
             g.restore_at = None; // si regresaste al juego, las cosas de Windows siguen pausadas
         }
     });
+    close_chosen(pid);
     calm_background();
     pause_services();
+}
+
+/// cierra las apps que elegiste cerrar al jugar: como darle a la X. Si despues de unos segundos ya no tiene
+/// ventanas a la vista pero sigue corriendo de fondo (junto al reloj), se termina; si pregunto algo (guardar), se queda.
+fn close_chosen(game_pid: u32) {
+    let choices = crate::turbo::choices();
+    let targets: HashSet<String> = choices.iter().filter(|(k, c)| **c == crate::turbo::Choice::Close && !always_kept(k)).map(|(k, _)| k.clone()).collect();
+    if targets.is_empty() {
+        return;
+    }
+    let file_of = |path: &str| std::path::Path::new(path).file_name().map(|f| f.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let game_file = file_of(&util::process_path(game_pid));
+    for w in crate::winlist::app_windows() {
+        let f = file_of(&w.exe);
+        if targets.contains(&f) && f != game_file {
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(w.hwnd, windows_sys::Win32::UI::WindowsAndMessaging::WM_CLOSE, 0, 0) };
+        }
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(8));
+        let still_windows: HashSet<String> = crate::winlist::app_windows().into_iter().map(|w| file_of(&w.exe)).collect();
+        for g in crate::procs::Sampler::new().sample() {
+            let f = file_of(&g.path);
+            if targets.contains(&f) && f != game_file && !still_windows.contains(&f) {
+                crate::procs::kill(&g.pids);
+            }
+        }
+    });
 }
 
 /// se acabo el juego (o cambiaste a otra ventana): todo como estaba
