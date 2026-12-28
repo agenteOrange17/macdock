@@ -171,5 +171,38 @@ pub fn is_game_path(path: &str) -> bool {
         "\\gog galaxy\\games\\", "\\gog games\\", "\\ea games\\", "\\ubisoft game launcher\\games\\", "\\rockstar games\\",
         "\\roblox\\versions\\", "\\amazon games\\library\\", "\\battle.net\\games\\", "\\itch\\apps\\",
     ];
-    DIRS.iter().any(|d| p.contains(d))
+    DIRS.iter().any(|d| p.contains(d)) || my_games().iter().any(|g| p.ends_with(&format!("\\{}", g)))
+}
+
+/// "Mis juegos" (juegos.txt, el mismo del clasico): un programa por linea. Se lee de nuevo solo si cambio.
+fn my_games() -> Vec<String> {
+    thread_local! {
+        static CACHE: std::cell::RefCell<(Option<std::time::SystemTime>, Vec<String>)> = const { std::cell::RefCell::new((None, Vec::new())) };
+    }
+    let f = crate::util::data_dir().join("juegos.txt");
+    let mtime = std::fs::metadata(&f).and_then(|m| m.modified()).ok();
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.0 != mtime {
+            c.1 = std::fs::read_to_string(&f)
+                .unwrap_or_default()
+                .lines()
+                .map(|l| l.trim().to_lowercase())
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(|l| if l.ends_with(".exe") { l } else { format!("{}.exe", l) })
+                .collect();
+            c.0 = mtime;
+        }
+        c.1.clone()
+    })
+}
+
+/// abre "Mis juegos" para escribir los que MacDock no reconozca solo
+pub fn edit_my_games() {
+    let f = crate::util::data_dir().join("juegos.txt");
+    if !f.exists() {
+        let _ = std::fs::create_dir_all(crate::util::data_dir());
+        let _ = std::fs::write(&f, "# Tus juegos que MacDock no reconozca solo: un nombre de programa por linea (ej. MiJuego.exe)\r\n");
+    }
+    crate::ui::run("notepad.exe", &format!("\"{}\"", f.to_string_lossy()));
 }

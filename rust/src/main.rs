@@ -175,9 +175,20 @@ struct App {
     trash_full: bool,
     name_hook: HWINEVENTHOOK,
     names: HashMap<String, String>,
+    new_downloads: usize, // numerito en Descargas: lo que llego desde la ultima vez que abriste la pila
+}
+
+/// arrastrar un icono anclado para cambiarlo de lugar
+#[derive(Clone, Copy)]
+struct Press {
+    idx: usize,
+    x: f32,
+    y: f32,
+    dragging: bool,
 }
 
 thread_local! {
+    static PRESS: std::cell::Cell<Option<Press>> = const { std::cell::Cell::new(None) };
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     // el monitor donde esta el dock ahorita (se pasa al que tenga el mouse abajo, como en Mac)
     static CUR_MON: std::cell::Cell<RECT> = std::cell::Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 });
@@ -246,11 +257,13 @@ fn main() {
             *a.borrow_mut() = Some(App {
                 hwnd, items: Vec::new(), icon_cache: HashMap::new(), rects: Vec::new(), mouse: None, dpi,
                 light: util::light_theme(), hidden_full: false, surface: None, hooks: Vec::new(), taskbar_created, animating: false,
-                hover: None, slide: 0.0, slide_target: 0.0, trash_full: trash_full(), name_hook: std::ptr::null_mut(), names: HashMap::new(),
+                hover: None, slide: 0.0, slide_target: 0.0, trash_full: trash_full(), name_hook: std::ptr::null_mut(), names: HashMap::new(), new_downloads: 0,
             })
         });
 
         DOCK_HWND.store(hwnd as usize, std::sync::atomic::Ordering::SeqCst);
+        // se pueden soltar archivos y programas en el dock
+        windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
         taskbar::hide();
         gamemode::fix_leftover();
         focus::fix_leftover();
@@ -355,7 +368,196 @@ fn load_pins() -> Vec<Item> {
             out.push(Item { name, launch: l.to_string(), exe, pin: Pin::Extra(l.to_string()), icon: None, windows: Vec::new(), scale: 1.0, target: 1.0, special: Special::No });
         }
     }
+    // el orden que dejaste al arrastrar (Launchpad siempre va primero)
+    if let Ok(s) = std::fs::read_to_string(data_dir().join("rust-orden.txt")) {
+        let order: Vec<String> = s.lines().map(|l| l.trim().to_lowercase()).filter(|l| !l.is_empty()).collect();
+        out[1..].sort_by_key(|i| order.iter().position(|o| *o == i.launch.to_lowercase()).unwrap_or(usize::MAX));
+    }
     out
+}
+
+fn seen_file() -> PathBuf {
+    data_dir().join("rust-descargas-vistas.txt")
+}
+
+/// cuantas descargas llegaron desde que abriste la pila por ultima vez (cada 30 segundos; solo lee la carpeta)
+fn check_downloads() {
+    if !util::setting("pila_descargas", true) {
+        return;
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let seen: u64 = match std::fs::read_to_string(seen_file()).ok().and_then(|s| s.trim().parse().ok()) {
+        Some(v) => v,
+        None => {
+            // la primera vez: lo que ya habia no cuenta como nuevo
+            let _ = std::fs::write(seen_file(), now.to_string());
+            now
+        }
+    };
+    let n = std::fs::read_dir(util::downloads_dir())
+        .map(|r| {
+            r.filter_map(|e| e.ok())
+                .filter(|e| {
+                    let name = e.file_name().to_string_lossy().to_lowercase();
+                    // las descargas a medias no cuentan
+                    !(name.ends_with(".crdownload") || name.ends_with(".part") || name.ends_with(".tmp") || name == "desktop.ini")
+                })
+                .filter(|e| {
+                    e.metadata()
+                        .and_then(|m| m.created().or_else(|_| m.modified()))
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs() > seen)
+                        .unwrap_or(false)
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    let changed = with_app(|a| {
+        let c = a.new_downloads != n;
+        a.new_downloads = n;
+        c
+    })
+    .unwrap_or(false);
+    if changed {
+        draw();
+    }
+}
+
+/// abriste la pila: ya las viste
+fn downloads_seen() {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let _ = std::fs::create_dir_all(data_dir());
+    let _ = std::fs::write(seen_file(), now.to_string());
+    with_app(|a| a.new_downloads = 0);
+    draw();
+}
+
+fn is_pinned(i: &Item) -> bool {
+    matches!(i.pin, Pin::Lnk(_) | Pin::Extra(_))
+}
+
+/// guarda el orden de las ancladas (y el de los accesos en order.txt, que tambien usa el clasico)
+fn save_order() {
+    let Some((all, lnks)) = with_app(|a| {
+        let pinned: Vec<&Item> = a.items.iter().filter(|i| is_pinned(i)).collect();
+        let all: Vec<String> = pinned.iter().map(|i| i.launch.clone()).collect();
+        let lnks: Vec<String> = pinned
+            .iter()
+            .filter_map(|i| if let Pin::Lnk(p) = &i.pin { p.file_name().map(|f| f.to_string_lossy().into_owned()) } else { None })
+            .collect();
+        (all, lnks)
+    }) else { return };
+    let _ = std::fs::create_dir_all(data_dir());
+    let _ = std::fs::write(data_dir().join("rust-orden.txt"), all.join("\r\n") + "\r\n");
+    let _ = std::fs::write(data_dir().join("order.txt"), lnks.join("\r\n") + "\r\n");
+}
+
+/// mientras arrastras: el icono se acomoda en el lugar mas cercano al mouse (solo entre las ancladas)
+fn drag_to(x: f32) {
+    let Some(p) = PRESS.with(|c| c.get()) else { return };
+    let new_idx = with_app(|a| {
+        let from = p.idx;
+        let mut best = from;
+        let mut best_d = f32::MAX;
+        for (i, r) in a.rects.iter().enumerate() {
+            let Some(it) = a.items.get(i) else { continue };
+            if !is_pinned(it) {
+                continue;
+            }
+            let d = (r.0 + r.2 / 2.0 - x).abs();
+            if d < best_d {
+                best_d = d;
+                best = i;
+            }
+        }
+        if best != from {
+            let it = a.items.remove(from);
+            a.items.insert(best, it);
+        }
+        best
+    });
+    if let Some(n) = new_idx {
+        if n != p.idx {
+            PRESS.with(|c| c.set(Some(Press { idx: n, ..p })));
+            draw();
+        }
+    }
+}
+
+// ---------- soltar archivos en el dock ----------
+
+/// archivos soltados sobre el dock: en la Papelera se borran (se pueden recuperar), en una app se abren con ella,
+/// en Descargas se mueven ahi; un programa o acceso directo soltado en otra parte se queda en el dock
+unsafe fn dropped(hwnd: HWND, hdrop: windows_sys::Win32::UI::Shell::HDROP) {
+    use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint};
+    let n = DragQueryFileW(hdrop, 0xFFFF_FFFF, std::ptr::null_mut(), 0);
+    let mut files: Vec<String> = Vec::new();
+    for i in 0..n {
+        let len = DragQueryFileW(hdrop, i, std::ptr::null_mut(), 0) as usize;
+        let mut buf = vec![0u16; len + 1];
+        DragQueryFileW(hdrop, i, buf.as_mut_ptr(), buf.len() as u32);
+        files.push(String::from_utf16_lossy(&buf[..len]));
+    }
+    let mut pt: windows_sys::Win32::Foundation::POINT = std::mem::zeroed();
+    DragQueryPoint(hdrop, &mut pt);
+    DragFinish(hdrop);
+    if files.is_empty() {
+        return;
+    }
+    let target = hit(pt.x as f32, pt.y as f32).and_then(|i| with_app(|a| a.items.get(i).map(|it| (it.special, it.launch.clone(), it.exe.clone()))).flatten());
+    let file_op = |func: u32, to: &str| {
+        use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, SHFILEOPSTRUCTW};
+        let mut src: Vec<u16> = Vec::new();
+        for f in &files {
+            src.extend(f.encode_utf16());
+            src.push(0);
+        }
+        src.push(0);
+        let mut dst: Vec<u16> = to.encode_utf16().collect();
+        dst.push(0);
+        dst.push(0);
+        let mut op: SHFILEOPSTRUCTW = std::mem::zeroed();
+        op.hwnd = hwnd;
+        op.wFunc = func;
+        op.pFrom = src.as_ptr();
+        op.pTo = if to.is_empty() { std::ptr::null() } else { dst.as_ptr() };
+        op.fFlags = FOF_ALLOWUNDO as u16; // a la papelera / se puede deshacer
+        SHFileOperationW(&mut op);
+    };
+    match target {
+        Some((Special::Trash, _, _)) => {
+            file_op(windows_sys::Win32::UI::Shell::FO_DELETE, "");
+            refresh_trash(true);
+        }
+        Some((Special::Downloads, _, _)) => file_op(windows_sys::Win32::UI::Shell::FO_MOVE, &util::downloads_dir()),
+        Some((Special::No, launch, exe)) => {
+            // abrir los archivos con esa app
+            let args = files.iter().map(|f| format!("\"{}\"", f)).collect::<Vec<_>>().join(" ");
+            let prog = if exe.is_empty() { launch } else { exe };
+            ui::run(&prog, &args);
+        }
+        _ => {
+            // fuera de un icono: los programas y accesos directos se quedan en el dock
+            let mut changed = false;
+            let mut list = std::fs::read_to_string(pins_file()).unwrap_or_default();
+            for f in &files {
+                let low = f.to_lowercase();
+                let exe = if low.ends_with(".lnk") { lnk::target(std::path::Path::new(f)).to_lowercase() } else { low.clone() };
+                if exe.ends_with(".exe") && !list.to_lowercase().lines().any(|l| l.trim() == exe) {
+                    list.push_str(&exe);
+                    list.push('\n');
+                    changed = true;
+                }
+            }
+            if changed {
+                let _ = std::fs::create_dir_all(data_dir());
+                let _ = std::fs::write(pins_file(), list);
+                rebuild();
+                draw();
+            }
+        }
+    }
 }
 
 /// vuelve a armar la lista: ancladas + abiertas (conservando la animacion de las que ya estaban)
@@ -765,6 +967,7 @@ fn draw() {
                 running: !it.windows.is_empty(),
                 active: it.windows.contains(&fg),
                 dot_y: base + DOT * s * 0.55,
+                badge: if matches!(it.special, Special::Downloads) { a.new_downloads } else { 0 },
             }).collect(),
             label: a.hover.filter(|_| a.mouse.is_some()).and_then(|i| {
                 let r = rects.get(i)?;
@@ -855,6 +1058,7 @@ fn activate(i: usize) {
             if let Some((x, y)) = pos {
                 stack::toggle(x, y);
             }
+            downloads_seen();
             return;
         }
         Special::No => {}
@@ -1248,6 +1452,30 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_LBUTTONDOWN => {
+            let (x, y) = ((lp & 0xFFFF) as i16 as f32, ((lp >> 16) & 0xFFFF) as i16 as f32);
+            if let Some(i) = hit(x, y) {
+                PRESS.with(|c| c.set(Some(Press { idx: i, x, y, dragging: false })));
+                windows_sys::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
+            }
+            0
+        }
+        WM_MOUSEMOVE if PRESS.with(|c| c.get()).is_some() => {
+            let (x, y) = ((lp & 0xFFFF) as i16 as f32, ((lp >> 16) & 0xFFFF) as i16 as f32);
+            let p = PRESS.with(|c| c.get()).unwrap();
+            let pinned = with_app(|a| a.items.get(p.idx).map(is_pinned)).flatten().unwrap_or(false);
+            if !p.dragging && pinned && ((x - p.x).abs() > 8.0 || (y - p.y).abs() > 8.0) {
+                PRESS.with(|c| c.set(Some(Press { dragging: true, ..p })));
+            }
+            if PRESS.with(|c| c.get()).map(|p| p.dragging).unwrap_or(false) {
+                drag_to(x);
+            }
+            0
+        }
+        WM_DROPFILES => {
+            dropped(hwnd, wp as windows_sys::Win32::UI::Shell::HDROP);
+            0
+        }
         WM_MOUSEMOVE => {
             let (x, y) = ((lp & 0xFFFF) as i16 as f32, ((lp >> 16) & 0xFFFF) as i16 as f32);
             let first = with_app(|a| { let f = a.mouse.is_none(); a.mouse = Some((x, y)); f }).unwrap_or(false);
@@ -1272,8 +1500,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_LBUTTONUP => {
             let (x, y) = ((lp & 0xFFFF) as i16 as f32, ((lp >> 16) & 0xFFFF) as i16 as f32);
-            if let Some(i) = hit(x, y) {
-                activate(i);
+            let press = PRESS.with(|c| c.take());
+            windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+            match press {
+                Some(p) if p.dragging => save_order(), // lo soltaste en su nuevo lugar
+                _ => {
+                    if let Some(i) = hit(x, y) {
+                        activate(i);
+                    }
+                }
             }
             0
         }
@@ -1322,6 +1557,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                     appnap::tick(paused);
                     gamemode::tick();
+                    if !paused {
+                        check_downloads();
+                    }
                 }
                 TIMER_TRASH => {
                     if !with_app(|a| a.hidden_full).unwrap_or(true) {

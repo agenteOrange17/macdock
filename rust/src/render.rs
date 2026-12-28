@@ -15,6 +15,8 @@ pub struct IconDraw<'a> {
     pub running: bool,
     pub active: bool,
     pub dot_y: f32,
+    /// numerito rojo (descargas nuevas); 0 = no se dibuja
+    pub badge: usize,
 }
 
 pub struct Frame<'a> {
@@ -120,6 +122,21 @@ impl Surface {
                     p.set_color(if f.light { Color::from_rgba8(30, 30, 34, 230) } else { Color::from_rgba8(235, 235, 240, 230) });
                     c.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
                 }
+            }
+            if ic.badge > 0 {
+                let t = if ic.badge > 99 { "99+".to_string() } else { ic.badge.to_string() };
+                let fs = 11.0 * s;
+                let tw = crate::text::measure(crate::text::Face::Semibold, &t, fs);
+                let bh = 18.0 * s;
+                let bw = (tw + 10.0 * s).max(bh);
+                let (bx, by) = (x + w - bw * 0.75, y - bh * 0.2);
+                if let Some(path) = rounded(bx, by, bw, bh, bh / 2.0) {
+                    let mut p = Paint::default();
+                    p.anti_alias = true;
+                    p.set_color(Color::from_rgba8(255, 59, 48, 255));
+                    c.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
+                }
+                crate::text::draw_mid(c, crate::text::Face::Semibold, &t, bx + (bw - tw) / 2.0, by, bh, fs, [255, 255, 255, 255]);
             }
         }
         self.paint_label(f);

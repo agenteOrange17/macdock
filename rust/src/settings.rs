@@ -24,6 +24,7 @@ enum Act {
     GameMode,
     MacButtons,
     Autostart,
+    Light,
 }
 
 #[derive(Clone, Copy)]
@@ -32,6 +33,7 @@ enum Btn {
     Wallpaper,
     Widgets,
     Turbo,
+    MyGames,
     Optimize,
     Services,
     Activity,
@@ -83,6 +85,7 @@ const SECTIONS: &[Section] = &[
         name: "Apariencia",
         glyph: '\u{E790}',
         rows: &[
+            RowK::Toggle("Modo ligero", "Para gastar lo mínimo: sin lupa, animaciones, widgets ni botones de Mac.", Act::Light),
             RowK::Toggle("Modo oscuro", "Windows y MacDock en oscuro.", Act::DarkNow),
             RowK::Toggle("Claro de día, oscuro de noche", "Cambia solo con la hora.", Act::Opt(10, "tema_auto", false)),
             RowK::Toggle("Animaciones suaves", "Se ve más bonito, pero gasta un poco más.", Act::Animations),
@@ -103,7 +106,7 @@ const SECTIONS: &[Section] = &[
         glyph: '\u{E7FC}',
         rows: &[
             RowK::Toggle("Modo juego", "El juego primero; con cargador, alto rendimiento.", Act::GameMode),
-            RowK::Buttons(&[("Turbo al jugar…", Btn::Turbo), ("Servicios de Windows…", Btn::Services)]),
+            RowK::Buttons(&[("Turbo al jugar…", Btn::Turbo), ("Mis juegos…", Btn::MyGames), ("Servicios de Windows…", Btn::Services)]),
             RowK::Toggle("App Nap con batería", "Las apps que no usas gastan menos.", Act::Opt(12, "app_nap", true)),
             RowK::Toggle("Avisarme si una app gasta mucho", "Si se queda gastando procesador un rato.", Act::Flag("avisos_apps", true)),
             RowK::Toggle("Limpiar temporales cada semana", "Borra la basura vieja que dejan las apps.", Act::Flag("limpieza_semanal", true)),
@@ -215,6 +218,51 @@ fn is_on(a: Act) -> bool {
         Act::GameMode => util::setting("modo_juego", true),
         Act::MacButtons => crate::macbuttons::is_enabled(),
         Act::Autostart => crate::autostart_on(),
+        Act::Light => light_file().exists(),
+    }
+}
+
+fn light_file() -> std::path::PathBuf {
+    util::data_dir().join("rust-modo-ligero.txt")
+}
+
+/// modo ligero: apaga lo que mas gasta y guarda como estaba, para regresarlo tal cual al quitarlo
+fn set_light(on: bool) {
+    let dock = crate::dock_hwnd();
+    if on {
+        let widgets: Vec<&str> = crate::widgets::KINDS.iter().copied().filter(|k| crate::widgets::is_on(k)).collect();
+        let saved = format!(
+            "lupa={}\r\nanimaciones={}\r\nbotones_mac={}\r\nwidgets={}\r\n",
+            util::setting("lupa", true) as u8,
+            util::animations() as u8,
+            crate::macbuttons::is_enabled() as u8,
+            widgets.join(",")
+        );
+        let _ = std::fs::write(light_file(), saved);
+        if util::setting("lupa", true) {
+            crate::apply_option(dock, 5);
+        }
+        util::set_animations(false);
+        crate::macbuttons::set_enabled(false);
+        util::set_setting("botones_mac", false);
+        for k in widgets {
+            crate::widgets::set_enabled(k, false);
+        }
+    } else {
+        let s = std::fs::read_to_string(light_file()).unwrap_or_default();
+        let get = |k: &str| s.lines().find_map(|l| l.strip_prefix(&format!("{}=", k)).map(|v| v.trim().to_string())).unwrap_or_default();
+        if get("lupa") == "1" && !util::setting("lupa", true) {
+            crate::apply_option(dock, 5);
+        }
+        util::set_animations(get("animaciones") == "1");
+        if get("botones_mac") == "1" {
+            crate::macbuttons::set_enabled(true);
+            util::set_setting("botones_mac", true);
+        }
+        for k in get("widgets").split(',').filter(|k| !k.is_empty()) {
+            crate::widgets::set_enabled(k, true);
+        }
+        let _ = std::fs::remove_file(light_file());
     }
 }
 
@@ -239,6 +287,7 @@ fn toggle(a: Act) {
             util::set_setting("botones_mac", on);
         }
         Act::Autostart => crate::set_autostart(!crate::autostart_on()),
+        Act::Light => set_light(!light_file().exists()),
     }
 }
 
@@ -250,6 +299,7 @@ fn press(b: Btn) {
         Btn::Wallpaper => crate::wallpaper::menu(dock, x, y),
         Btn::Widgets => crate::widgets::menu_at(dock, x, y, None),
         Btn::Turbo => crate::turbo::open(),
+        Btn::MyGames => crate::winlist::edit_my_games(),
         Btn::Optimize => crate::optimize::open(),
         Btn::Services => crate::services::open(),
         Btn::Activity => crate::activity::open(),
