@@ -165,7 +165,7 @@ fn draw() {
             text::draw(pm, Face::Regular, &label, x + (cell_w - lw) / 2.0, y + isz + 26.0 * d, 11.5 * d, th.fg);
             hits.push((rr, i as i32));
         }
-        let label = "Abrir en el Explorador";
+        let label = "Abrir en Finder";
         let bw = text::measure(Face::Regular, label, 12.5 * d) + 24.0 * d;
         let br = (m + (pw - bw) / 2.0, m + ph - 40.0 * d, bw, 28.0 * d);
         render::fill_rounded(pm, br, 14.0 * d, if s.hover == -1 { th.select } else if light { [0, 0, 0, 16] } else { [255, 255, 255, 24] });
@@ -218,7 +218,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
             match what {
                 Some((-1, _)) => {
                     close();
-                    ui::run("explorer.exe", &format!("\"{}\"", util::downloads_dir()));
+                    crate::finder::open(Some(std::path::PathBuf::from(util::downloads_dir())));
                 }
                 Some((_, Some(p))) => {
                     close();

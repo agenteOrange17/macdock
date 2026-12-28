@@ -58,7 +58,8 @@ const SETTINGS: &[(&str, &str, &str, char)] = &[
 ];
 
 const PLACES: &[(&str, &str, &str, char)] = &[
-    ("Explorador de archivos", "explorador archivos carpetas finder", "explorer.exe", '\u{E838}'),
+    ("Finder", "finder archivos carpetas explorador mac", "::finder", '\u{E838}'),
+    ("Explorador de archivos", "explorador archivos carpetas", "explorer.exe", '\u{E838}'),
     ("Descargas", "descargas downloads", "shell:Downloads", '\u{E896}'),
     ("Documentos", "documentos documents", "shell:Personal", '\u{E8A5}'),
     ("Imágenes", "imagenes fotos pictures", "shell:My Pictures", '\u{EB9F}'),
@@ -215,6 +216,7 @@ fn run(i: usize) {
     close();
     match act {
         Action::Open(t) if t == "::activity" => crate::activity::open(),
+        Action::Open(t) if t == "::finder" => crate::finder::open(None),
         Action::Open(t) if t == "::optimize" => crate::optimize::open(),
         Action::Open(t) if t == "::focus" => crate::focus::open(),
         Action::Open(t) if t == "::clock" => crate::clockapp::open(),

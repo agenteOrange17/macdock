@@ -33,6 +33,15 @@ unsafe fn release(obj: *mut c_void) {
 
 /// icono (o miniatura de icono) de cualquier cosa del Explorador, del tamaño pedido
 pub fn image(path: &str, size: i32) -> Option<Pixmap> {
+    image_flags(path, size, 0x4 | 0x1)
+}
+
+/// miniatura de verdad (fotos, videos, PDF...) o, si no tiene, su icono
+pub fn thumbnail(path: &str, size: i32) -> Option<Pixmap> {
+    image_flags(path, size, 0x1)
+}
+
+fn image_flags(path: &str, size: i32, flags: i32) -> Option<Pixmap> {
     unsafe {
         let mut fac: *mut c_void = std::ptr::null_mut();
         let p = wide(path);
@@ -42,7 +51,7 @@ pub fn image(path: &str, size: i32) -> Option<Pixmap> {
         // IShellItemImageFactory::GetImage(tamaño, opciones, &imagen)  — 0x4 = solo icono, 0x1 = puede venir mas grande
         let get: unsafe extern "system" fn(*mut c_void, SIZE, i32, *mut HBITMAP) -> i32 = std::mem::transmute(vfn(fac, 3));
         let mut hb: HBITMAP = std::ptr::null_mut();
-        let hr = get(fac, SIZE { cx: size, cy: size }, 0x4 | 0x1, &mut hb);
+        let hr = get(fac, SIZE { cx: size, cy: size }, flags, &mut hb);
         release(fac);
         if hr != 0 || hb.is_null() {
             return None;
@@ -57,7 +66,7 @@ unsafe fn bitmap_to_pixmap(hb: HBITMAP) -> Option<Pixmap> {
     let mut bm: BITMAP = std::mem::zeroed();
     GetObjectW(hb, std::mem::size_of::<BITMAP>() as i32, &mut bm as *mut BITMAP as *mut c_void);
     let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
-    if w <= 0 || h <= 0 || w > 1024 || h > 1024 {
+    if w <= 0 || h <= 0 || w > 2048 || h > 2048 {
         return None;
     }
     let mut bi: BITMAPINFO = std::mem::zeroed();

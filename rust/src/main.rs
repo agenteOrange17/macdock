@@ -16,6 +16,7 @@ mod banner;
 mod calc;
 mod clockapp;
 mod controlcenter;
+mod finder;
 mod focus;
 mod gamemode;
 mod icons;
@@ -575,6 +576,7 @@ fn dock_options(hwnd: HWND) {
         Checked(7, "Reservar espacio (las ventanas no lo tapan)", util::setting("reservar_espacio", false)),
         Checked(8, "Pila de Descargas", util::setting("pila_descargas", true)),
         Checked(13, "Con dos pantallas: el dock pasa a la que tenga el mouse abajo", util::setting("dock_sigue_mouse", true)),
+        Checked(14, "Abrir Finder en vez del Explorador", util::setting("finder_en_vez_explorador", false)),
         Sep,
         Checked(9, "Esquinas activas (arriba-izq: ventanas, abajo-izq: escritorio)", util::setting("esquinas", false)),
         Checked(10, "Modo claro de día, oscuro de noche", util::setting("tema_auto", false)),
@@ -589,6 +591,7 @@ fn dock_options(hwnd: HWND) {
         6 => util::set_setting("ocultar_dock", !util::setting("ocultar_dock", true)),
         7 => util::set_setting("reservar_espacio", !util::setting("reservar_espacio", false)),
         8 => util::set_setting("pila_descargas", !util::setting("pila_descargas", true)),
+        14 => util::set_setting("finder_en_vez_explorador", !util::setting("finder_en_vez_explorador", false)),
         13 => {
             let on = !util::setting("dock_sigue_mouse", true);
             util::set_setting("dock_sigue_mouse", on);
@@ -808,6 +811,12 @@ fn activate(i: usize) {
         }
         Special::No => {}
     }
+    // "Abrir Finder en vez del Explorador": el icono del Explorador abre Finder
+    let is_explorer = launch.to_lowercase().ends_with("explorer.exe") || launch.to_lowercase().contains("explorador de archivos") || launch.to_lowercase().contains("file explorer");
+    if is_explorer && util::setting("finder_en_vez_explorador", false) {
+        finder::open(None);
+        return;
+    }
     unsafe {
         if wins.is_empty() {
             ui::open(&launch);
@@ -914,6 +923,7 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
     const NEW_WIN: usize = 33;
     const OPTIONS: usize = 34;
     const MAC_APPS: usize = 35;
+    const FINDER: usize = 36;
     let info = item.and_then(|i| {
         with_app(|a| a.items.get(i).map(|it| (it.name.clone(), it.windows.clone(), it.pin.clone(), it.special))).flatten()
     });
@@ -951,6 +961,7 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
     }
     items.push(Item(SPOT, "Spotlight (Alt + Espacio)"));
     items.push(Item(PAD, "Launchpad (Alt + Shift + Espacio)"));
+    items.push(Item(FINDER, "Finder"));
     items.push(Item(ACTIVITY, "Monitor de Actividad"));
     items.push(Item(OPTIMIZE, "Optimizar la compu…"));
     items.push(Item(FOCUS, "Concentración (Pomodoro)"));
@@ -994,6 +1005,7 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
             AUTO => set_autostart(!auto),
             ACTIVITY => activity::open(),
             OPTIONS => dock_options(hwnd),
+            FINDER => finder::open(None),
             MAC_APPS => {
                 let (x, y) = ui::cursor();
                 macbuttons::choose_menu(hwnd, x, y);
