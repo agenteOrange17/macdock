@@ -1,0 +1,373 @@
+// Alt+Tab como el Cmd+Tab de Mac: una fila con un icono por app (no por ventana).
+// Mientras tienes Alt apretado, Tab avanza y Shift+Tab regresa; al soltar Alt se cambia a esa app.
+// Adentro: Q cierra la app, H la minimiza, Esc cancela, flechas para moverte.
+// Usa atajos registrados (sin "ganchos" de teclado, que el antivirus ve con malos ojos).
+// En juegos y pantalla completa se apaga, y Alt+Tab vuelve a ser el de Windows.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use tiny_skia::Pixmap;
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_SHIFT};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use crate::render::{self, Surface};
+use crate::text::{self, Face};
+use crate::{shell, sysinfo, ui, util, winlist};
+
+const HK_NEXT: i32 = 30;
+const HK_PREV: i32 = 31;
+// teclas de "adentro" (solo mientras esta abierto): id, tecla
+const INNER: [(i32, u32); 8] = [(32, 0x1B), (33, b'Q' as u32), (34, b'H' as u32), (35, 0x25), (36, 0x27), (37, 0x26), (38, 0x28), (39, 0x0D)];
+const TIMER_ALT: usize = 1;
+const TIMER_SHOW: usize = 2;
+
+struct Group {
+    name: String,
+    windows: Vec<HWND>,
+    exe: String,
+}
+
+struct Sw {
+    hwnd: HWND,
+    enabled: bool,
+    keys_on: bool,
+    inner_on: bool,
+    open: bool,
+    visible: bool,
+    groups: Vec<Group>,
+    sel: usize,
+    names: HashMap<String, String>,
+    icons: HashMap<String, Option<Pixmap>>,
+    surface: Option<Surface>,
+    rects: Vec<(f32, f32, f32, f32)>,
+    origin: (i32, i32),
+}
+
+thread_local! {
+    static SW: RefCell<Option<Sw>> = const { RefCell::new(None) };
+}
+
+fn with<R>(f: impl FnOnce(&mut Sw) -> R) -> Option<R> {
+    SW.with(|b| b.try_borrow_mut().ok().and_then(|mut b| b.as_mut().map(f)))
+}
+
+pub fn create() -> HWND {
+    let hwnd = ui::layered_window("MacDockRustSwitcher", proc_, false);
+    SW.with(|b| {
+        *b.borrow_mut() = Some(Sw {
+            hwnd, enabled: true, keys_on: false, inner_on: false, open: false, visible: false, groups: Vec::new(), sel: 0,
+            names: HashMap::new(), icons: HashMap::new(), surface: None, rects: Vec::new(), origin: (0, 0),
+        })
+    });
+    set_keys(true);
+    hwnd
+}
+
+fn set_keys(on: bool) {
+    with(|s| unsafe {
+        if on && !s.keys_on {
+            let a = RegisterHotKey(s.hwnd, HK_NEXT, MOD_ALT, 0x09) != 0;
+            let b = RegisterHotKey(s.hwnd, HK_PREV, MOD_ALT | MOD_SHIFT, 0x09) != 0;
+            s.keys_on = a || b;
+            if !a {
+                util::log("No se pudo apartar Alt+Tab (otro programa lo usa): se queda el de Windows.");
+            }
+        } else if !on && s.keys_on {
+            UnregisterHotKey(s.hwnd, HK_NEXT);
+            UnregisterHotKey(s.hwnd, HK_PREV);
+            s.keys_on = false;
+        }
+    });
+}
+
+fn set_inner(on: bool) {
+    with(|s| unsafe {
+        if on == s.inner_on {
+            return;
+        }
+        s.inner_on = on;
+        for (id, vk) in INNER {
+            if on {
+                RegisterHotKey(s.hwnd, id, MOD_ALT, vk);
+            } else {
+                UnregisterHotKey(s.hwnd, id);
+            }
+        }
+    });
+}
+
+/// el dock avisa: en juegos/pantalla completa, Alt+Tab vuelve a ser el de Windows
+pub fn set_enabled(on: bool) {
+    let changed = with(|s| {
+        let c = s.enabled != on;
+        s.enabled = on;
+        c
+    })
+    .unwrap_or(false);
+    if changed {
+        if !on {
+            close();
+        }
+        set_keys(on);
+    }
+}
+
+fn build_groups(s: &mut Sw) {
+    let mut groups: Vec<Group> = Vec::new();
+    for w in winlist::app_windows() {
+        if let Some(g) = groups.iter_mut().find(|g| g.exe == w.exe) {
+            g.windows.push(w.hwnd);
+        } else {
+            let name = sysinfo::app_name(&w.exe, &mut s.names);
+            groups.push(Group { name, windows: vec![w.hwnd], exe: w.exe });
+        }
+    }
+    s.groups = groups;
+}
+
+fn step(dir: i32) {
+    let opened = with(|s| {
+        if !s.open {
+            build_groups(s);
+            if s.groups.is_empty() {
+                return None;
+            }
+            let n = s.groups.len();
+            // la app de antes (la primera es la que ya estas usando)
+            s.sel = if dir > 0 { if n > 1 { 1 } else { 0 } } else { n - 1 };
+            s.open = true;
+            Some(true)
+        } else {
+            let n = s.groups.len() as i32;
+            if n == 0 {
+                return None;
+            }
+            s.sel = (((s.sel as i32 + dir) % n + n) % n) as usize;
+            Some(false)
+        }
+    })
+    .flatten();
+    let Some(first) = opened else { return };
+    let hwnd = with(|s| s.hwnd).unwrap();
+    if first {
+        set_inner(true);
+        unsafe {
+            SetTimer(hwnd, TIMER_ALT, 30, None);
+            // como en Mac: si solo das un toque rapido, cambia sin mostrar nada
+            SetTimer(hwnd, TIMER_SHOW, 110, None);
+        }
+    } else {
+        show_now();
+    }
+}
+
+fn show_now() {
+    let was = with(|s| {
+        let v = s.visible;
+        s.visible = true;
+        v
+    })
+    .unwrap_or(true);
+    draw();
+    if !was {
+        if let Some(h) = with(|s| s.hwnd) {
+            unsafe { ShowWindow(h, SW_SHOWNOACTIVATE) };
+        }
+    }
+}
+
+fn close() {
+    let h = with(|s| {
+        s.open = false;
+        s.visible = false;
+        s.groups.clear();
+        s.surface = None;
+        s.hwnd
+    });
+    set_inner(false);
+    if let Some(h) = h {
+        unsafe {
+            KillTimer(h, TIMER_ALT);
+            KillTimer(h, TIMER_SHOW);
+            ShowWindow(h, SW_HIDE);
+        }
+    }
+}
+
+fn commit() {
+    let target = with(|s| s.groups.get(s.sel).map(|g| g.windows.clone())).flatten();
+    close();
+    if let Some(wins) = target {
+        if let Some(&h) = wins.first() {
+            ui::bring_front(h);
+        }
+    }
+}
+
+fn quit_selected() {
+    let wins = with(|s| {
+        if s.sel < s.groups.len() {
+            let g = s.groups.remove(s.sel);
+            if s.sel >= s.groups.len() && s.sel > 0 {
+                s.sel -= 1;
+            }
+            Some(g.windows)
+        } else {
+            None
+        }
+    })
+    .flatten();
+    if let Some(ws) = wins {
+        for h in ws {
+            unsafe { PostMessageW(h, WM_CLOSE, 0, 0) };
+        }
+    }
+    if with(|s| s.groups.is_empty()).unwrap_or(true) {
+        close();
+    } else {
+        show_now();
+    }
+}
+
+fn hide_selected() {
+    if let Some(Some(ws)) = with(|s| s.groups.get(s.sel).map(|g| g.windows.clone())) {
+        for h in ws {
+            unsafe { ShowWindow(h, SW_MINIMIZE) };
+        }
+    }
+    show_now();
+}
+
+fn draw() {
+    with(|s| {
+        if !s.open {
+            return;
+        }
+        let mi = ui::primary_monitor().rcMonitor;
+        let dpi = ui::dpi_of(s.hwnd);
+        let light = util::light_theme();
+        let th = render::theme(light);
+        let n = s.groups.len().max(1) as f32;
+        let screen_w = (mi.right - mi.left) as f32;
+        // tamaño de icono: se achica si hay muchas apps abiertas
+        let mut icon = 84.0 * dpi;
+        let gap = 14.0 * dpi;
+        let pad = 18.0 * dpi;
+        while icon > 40.0 * dpi && n * (icon + gap) + pad * 2.0 > screen_w * 0.9 {
+            icon -= 4.0 * dpi;
+        }
+        let label_h = 30.0 * dpi;
+        let w = n * (icon + gap) - gap + pad * 2.0;
+        let h = icon + pad * 2.0 + label_h;
+        let (wi, hi) = (w.ceil() as u32, h.ceil() as u32);
+        let surf = s.surface.get_or_insert_with(|| Surface::new(wi, hi));
+        if surf.width() != wi || surf.height() != hi {
+            *surf = Surface::new(wi, hi);
+        }
+        // iconos (se guardan por programa para la siguiente vez)
+        for g in &s.groups {
+            if !s.icons.contains_key(&g.exe) {
+                let px = shell::image(&g.exe, 128).or_else(|| crate::icons::load(&g.exe)).map(crate::icons::trim);
+                if s.icons.len() > 60 {
+                    s.icons.clear();
+                }
+                s.icons.insert(g.exe.clone(), px);
+            }
+        }
+        let pm = surf.canvas();
+        pm.fill(tiny_skia::Color::TRANSPARENT);
+        render::fill_rounded(pm, (0.5, 0.5, w - 1.0, h - 1.0), 22.0 * dpi, th.panel);
+        render::stroke_rounded(pm, (0.5, 0.5, w - 1.0, h - 1.0), 22.0 * dpi, 1.0, th.edge);
+        let mut rects = Vec::new();
+        for (i, g) in s.groups.iter().enumerate() {
+            let x = pad + i as f32 * (icon + gap);
+            let y = pad;
+            if i == s.sel {
+                let hl = if light { [0, 0, 0, 34] } else { [255, 255, 255, 40] };
+                render::fill_rounded(pm, (x - 6.0 * dpi, y - 6.0 * dpi, icon + 12.0 * dpi, icon + 12.0 * dpi), 16.0 * dpi, hl);
+            }
+            match s.icons.get(&g.exe).and_then(|o| o.as_ref()) {
+                Some(px) => render::draw_icon(pm, px, (x, y, icon, icon), 1.0),
+                None => render::fill_rounded(pm, (x + icon * 0.1, y + icon * 0.1, icon * 0.8, icon * 0.8), icon * 0.2, [140, 140, 150, 220]),
+            }
+            rects.push((x, y, icon, icon));
+        }
+        if let Some(g) = s.groups.get(s.sel) {
+            let fs = 14.0 * dpi;
+            let name = text::ellipsize(Face::Semibold, &g.name, fs, w - pad * 2.0);
+            let tw = text::measure(Face::Semibold, &name, fs);
+            let cx = (pad + s.sel as f32 * (icon + gap) + icon / 2.0).clamp(pad + tw / 2.0, w - pad - tw / 2.0);
+            text::draw_mid(pm, Face::Semibold, &name, cx - tw / 2.0, pad + icon + 4.0 * dpi, label_h, fs, th.fg);
+        }
+        let x = mi.left + ((mi.right - mi.left) - wi as i32) / 2;
+        let y = mi.top + ((mi.bottom - mi.top) - hi as i32) / 2;
+        s.origin = (x, y);
+        s.rects = rects;
+        surf.show(s.hwnd, x, y);
+    });
+}
+
+unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+    match msg {
+        WM_HOTKEY => {
+            match wp as i32 {
+                HK_NEXT => step(1),
+                HK_PREV => step(-1),
+                32 => close(),
+                33 => quit_selected(),
+                34 => hide_selected(),
+                35 | 37 => step(-1),
+                36 | 38 => step(1),
+                39 => commit(),
+                _ => {}
+            }
+            0
+        }
+        WM_TIMER => {
+            match wp {
+                TIMER_ALT => {
+                    // soltaste Alt: se cambia a la app elegida
+                    if GetAsyncKeyState(0x12) as u16 & 0x8000 == 0 {
+                        commit();
+                    }
+                }
+                TIMER_SHOW => {
+                    KillTimer(hwnd, TIMER_SHOW);
+                    if with(|s| s.open).unwrap_or(false) {
+                        show_now();
+                    }
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = ui::lparam_xy(lp);
+            if let Some(Some(i)) = with(|s| s.rects.iter().position(|r| x >= r.0 && x <= r.0 + r.2 && y >= r.1 && y <= r.1 + r.3)) {
+                with(|s| s.sel = i);
+                commit();
+            }
+            0
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = ui::lparam_xy(lp);
+            let changed = with(|s| {
+                if let Some(i) = s.rects.iter().position(|r| x >= r.0 && x <= r.0 + r.2 && y >= r.1 && y <= r.1 + r.3) {
+                    if i != s.sel {
+                        s.sel = i;
+                        return true;
+                    }
+                }
+                false
+            })
+            .unwrap_or(false);
+            if changed {
+                draw();
+            }
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}

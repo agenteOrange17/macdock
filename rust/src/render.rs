@@ -23,6 +23,7 @@ pub struct Frame<'a> {
     pub background: (f32, f32, f32, f32),
     pub separator: Option<(f32, f32, f32)>, // x, y, alto
     pub icons: Vec<IconDraw<'a>>,
+    pub label: Option<(String, f32, f32)>, // nombre, centro, parte de abajo
 }
 
 /// Lienzo + la imagen de Windows donde se copia (se reusan, no se crean en cada cuadro)
@@ -121,10 +122,34 @@ impl Surface {
                 }
             }
         }
+        self.paint_label(f);
+    }
+
+    fn paint_label(&mut self, f: &Frame) {
+        let Some((name, cx, bottom)) = &f.label else { return };
+        let s = f.scale;
+        let fs = 13.0 * s;
+        let tw = crate::text::measure(crate::text::Face::Regular, name, fs);
+        let (w, h) = (tw + 20.0 * s, 24.0 * s);
+        let x = (cx - w / 2.0).clamp(2.0, self.canvas.width() as f32 - w - 2.0);
+        let y = bottom - h;
+        let th = theme(f.light);
+        fill_rounded(&mut self.canvas, (x, y, w, h), 7.0 * s, th.panel);
+        stroke_rounded(&mut self.canvas, (x, y, w, h), 7.0 * s, 1.0, th.edge);
+        crate::text::draw_mid(&mut self.canvas, crate::text::Face::Regular, name, x + 10.0 * s, y, h, fs, th.fg);
     }
 
     /// copia el dibujo a la ventana (Windows quiere azul-verde-rojo; tiny-skia da rojo-verde-azul)
+    pub fn canvas(&mut self) -> &mut Pixmap {
+        &mut self.canvas
+    }
+
     pub fn show(&mut self, hwnd: HWND, x: i32, y: i32) {
+        self.show_alpha(hwnd, x, y, 255);
+    }
+
+    /// igual que show, pero con toda la ventana mas o menos transparente (para aparecer suave)
+    pub fn show_alpha(&mut self, hwnd: HWND, x: i32, y: i32, alpha: u8) {
         let (w, h) = (self.canvas.width(), self.canvas.height());
         let src = self.canvas.data();
         unsafe {
@@ -138,7 +163,7 @@ impl Surface {
             let pos = POINT { x, y };
             let size = SIZE { cx: w as i32, cy: h as i32 };
             let zero = POINT { x: 0, y: 0 };
-            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
             UpdateLayeredWindow(hwnd, std::ptr::null_mut(), &pos, &size, self.dc, &zero, 0, &blend, ULW_ALPHA);
         }
     }
@@ -154,7 +179,7 @@ impl Drop for Surface {
     }
 }
 
-fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+pub fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     let r = r.min(w / 2.0).min(h / 2.0);
     let k = 0.5523 * r; // curva de circulo
     let mut pb = PathBuilder::new();
@@ -169,4 +194,65 @@ fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
     pb.close();
     pb.finish()
+}
+
+pub fn fill_rounded(pm: &mut Pixmap, r: (f32, f32, f32, f32), radius: f32, rgba: [u8; 4]) {
+    if let Some(path) = rounded(r.0, r.1, r.2, r.3, radius) {
+        let mut p = Paint::default();
+        p.anti_alias = true;
+        p.set_color(Color::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]));
+        pm.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+pub fn stroke_rounded(pm: &mut Pixmap, r: (f32, f32, f32, f32), radius: f32, width: f32, rgba: [u8; 4]) {
+    if let Some(path) = rounded(r.0, r.1, r.2, r.3, radius) {
+        let mut p = Paint::default();
+        p.anti_alias = true;
+        p.set_color(Color::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]));
+        let st = Stroke { width, ..Stroke::default() };
+        pm.stroke_path(&path, &p, &st, Transform::identity(), None);
+    }
+}
+
+pub fn fill_rect(pm: &mut Pixmap, r: (f32, f32, f32, f32), rgba: [u8; 4]) {
+    if let Some(rect) = Rect::from_xywh(r.0, r.1, r.2.max(0.01), r.3.max(0.01)) {
+        let mut p = Paint::default();
+        p.set_color(Color::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]));
+        pm.fill_rect(rect, &p, Transform::identity(), None);
+    }
+}
+
+pub fn fill_circle(pm: &mut Pixmap, cx: f32, cy: f32, r: f32, rgba: [u8; 4]) {
+    if let Some(path) = PathBuilder::from_circle(cx, cy, r) {
+        let mut p = Paint::default();
+        p.anti_alias = true;
+        p.set_color(Color::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]));
+        pm.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+/// dibuja un icono estirado al cuadro pedido
+pub fn draw_icon(pm: &mut Pixmap, icon: &Pixmap, r: (f32, f32, f32, f32), opacity: f32) {
+    let sx = r.2 / icon.width() as f32;
+    let sy = r.3 / icon.height() as f32;
+    let pp = PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, opacity, ..PixmapPaint::default() };
+    pm.draw_pixmap(0, 0, icon.as_ref(), &pp, Transform::from_row(sx, 0.0, 0.0, sy, r.0, r.1), None);
+}
+
+/// colores del tema: (fondo de panel, texto, texto tenue, borde)
+pub struct Theme {
+    pub panel: [u8; 4],
+    pub fg: [u8; 4],
+    pub dim: [u8; 4],
+    pub edge: [u8; 4],
+    pub select: [u8; 4],
+}
+
+pub fn theme(light: bool) -> Theme {
+    if light {
+        Theme { panel: [246, 246, 248, 240], fg: [20, 20, 22, 255], dim: [20, 20, 22, 150], edge: [0, 0, 0, 40], select: [10, 110, 245, 255] }
+    } else {
+        Theme { panel: [34, 34, 38, 238], fg: [245, 245, 247, 255], dim: [245, 245, 247, 150], edge: [255, 255, 255, 46], select: [10, 110, 245, 255] }
+    }
 }

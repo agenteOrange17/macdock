@@ -164,9 +164,9 @@ Además del MacDock de siempre hay una segunda versión hecha en Rust, pensada p
 
 Va por partes:
 
-1. **Ya está:** el dock (con el efecto de lupa), las apps abiertas con su puntito, esconder la barra de Windows y regresarla al salir, y quitarse del camino en juegos y pantalla completa.
-2. Después: Spotlight, Launchpad, Alt+Tab, botones de Mac y fondos.
-3. Al final: widgets, Centro de Notificaciones, música, Reloj, Concentración, Monitor de Actividad y Optimizar.
+1. **Ya está:** el dock (con lupa, nombre al pasar el mouse, Launchpad y Papelera), las apps abiertas con su puntito, esconder la barra de Windows y regresarla al salir, y quitarse del camino en juegos y pantalla completa.
+2. **Ya está:** la barra de arriba (menú del sistema, app activa, menú Ventana para acomodar ventanas, modo claro/oscuro, red, volumen, batería y reloj), Alt+Tab estilo Mac, Spotlight (Alt + Espacio: apps, ajustes, lugares, acciones, cuentas, archivos y web) y Launchpad (Alt + Shift + Espacio).
+3. Después: botones de Mac en las ventanas, fondos, widgets, Centro de Control y de Notificaciones, música, Reloj, Concentración, Monitor de Actividad, Optimizar y modo juego.
 
 Usa las mismas apps ancladas que el clásico, así que al cambiar no tienes que acomodar nada otra vez.
 

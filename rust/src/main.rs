@@ -9,10 +9,21 @@
 
 #![windows_subsystem = "windows"]
 
+mod applist;
+mod calc;
 mod icons;
+mod input;
+mod launchpad;
 mod lnk;
+mod menubar;
 mod render;
+mod shell;
+mod spotlight;
+mod switcher;
+mod sysinfo;
 mod taskbar;
+mod text;
+mod ui;
 mod util;
 mod winlist;
 
@@ -42,10 +53,12 @@ const GAP: f32 = 8.0;
 const PAD: f32 = 9.0;
 const MAG: f32 = 1.65; // cuanto crece el icono bajo el mouse
 const DOT: f32 = 6.0;
+const LABEL_H: f32 = 34.0; // espacio arriba para el nombre de la app al pasar el mouse
 
 const TIMER_ANIM: usize = 1;
 const TIMER_REFRESH: usize = 2;
 const TIMER_TASKBAR: usize = 3;
+const TIMER_TRASH: usize = 4;
 const WM_APPBAR: u32 = WM_APP + 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -54,6 +67,7 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 #[derive(Clone)]
 enum Pin {
     None,
+    Fixed, // Launchpad: siempre esta
     Lnk(PathBuf),  // acceso directo en la carpeta Apps (compartida con el clasico)
     Extra(String), // programa anclado desde esta version
 }
@@ -67,6 +81,14 @@ struct Item {
     windows: Vec<HWND>,
     scale: f32,
     target: f32,
+    special: Special,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Special {
+    No,
+    Launchpad,
+    Trash,
 }
 
 struct App {
@@ -82,6 +104,10 @@ struct App {
     hooks: Vec<HWINEVENTHOOK>,
     taskbar_created: u32,
     animating: bool,
+    hover: Option<usize>,
+    trash_full: bool,
+    name_hook: HWINEVENTHOOK,
+    names: HashMap<String, String>,
 }
 
 thread_local! {
@@ -149,6 +175,7 @@ fn main() {
             *a.borrow_mut() = Some(App {
                 hwnd, items: Vec::new(), icon_cache: HashMap::new(), rects: Vec::new(), mouse: None, dpi,
                 light: util::light_theme(), hidden_full: false, surface: None, hooks: Vec::new(), taskbar_created, animating: false,
+                hover: None, trash_full: trash_full(), name_hook: std::ptr::null_mut(), names: HashMap::new(),
             })
         });
 
@@ -163,9 +190,17 @@ fn main() {
         with_app(|a| a.hooks = hooks);
         SetTimer(hwnd, TIMER_TASKBAR, 2000, None); // la barra de Windows a veces reaparece: cada 2 s se revisa (casi no cuesta)
 
+        SetTimer(hwnd, TIMER_TRASH, 20_000, None); // ¿papelera llena o vacia? (para su icono)
+
         rebuild();
         draw();
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        // las demas piezas: barra de arriba, Alt+Tab, Spotlight y Launchpad
+        menubar::create();
+        switcher::create();
+        spotlight::create();
+        launchpad::create();
+        watch_titles(GetForegroundWindow());
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
@@ -209,7 +244,10 @@ fn pins_file() -> PathBuf {
 }
 
 fn load_pins() -> Vec<Item> {
-    let mut out = Vec::new();
+    let mut out = vec![Item {
+        name: "Launchpad".into(), launch: "::launchpad".into(), exe: String::new(), pin: Pin::Fixed, icon: None,
+        windows: Vec::new(), scale: 1.0, target: 1.0, special: Special::Launchpad,
+    }];
     let apps = data_dir().join("Apps");
     let order: Vec<String> = std::fs::read_to_string(data_dir().join("order.txt"))
         .map(|s| s.lines().map(|l| l.trim().to_lowercase()).collect())
@@ -224,7 +262,7 @@ fn load_pins() -> Vec<Item> {
     for p in lnks {
         let target = lnk::target(&p).to_lowercase();
         let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        out.push(Item { name, launch: p.to_string_lossy().into_owned(), exe: target, pin: Pin::Lnk(p), icon: None, windows: Vec::new(), scale: 1.0, target: 1.0 });
+        out.push(Item { name, launch: p.to_string_lossy().into_owned(), exe: target, pin: Pin::Lnk(p), icon: None, windows: Vec::new(), scale: 1.0, target: 1.0, special: Special::No });
     }
     if let Ok(s) = std::fs::read_to_string(pins_file()) {
         for l in s.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -233,7 +271,7 @@ fn load_pins() -> Vec<Item> {
                 continue;
             }
             let name = std::path::Path::new(l).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            out.push(Item { name, launch: l.to_string(), exe, pin: Pin::Extra(l.to_string()), icon: None, windows: Vec::new(), scale: 1.0, target: 1.0 });
+            out.push(Item { name, launch: l.to_string(), exe, pin: Pin::Extra(l.to_string()), icon: None, windows: Vec::new(), scale: 1.0, target: 1.0, special: Special::No });
         }
     }
     out
@@ -250,14 +288,28 @@ fn rebuild() {
                 it.windows.push(w.hwnd);
             } else {
                 let name = std::path::Path::new(&w.exe).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                items.push(Item { name, launch: w.exe.clone(), exe: w.exe.clone(), pin: Pin::None, icon: None, windows: vec![w.hwnd], scale: 1.0, target: 1.0 });
+                items.push(Item { name, launch: w.exe.clone(), exe: w.exe.clone(), pin: Pin::None, icon: None, windows: vec![w.hwnd], scale: 1.0, target: 1.0, special: Special::No });
             }
         }
+        items.push(Item {
+            name: "Papelera".into(), launch: "::trash".into(), exe: String::new(), pin: Pin::None, icon: None,
+            windows: Vec::new(), scale: 1.0, target: 1.0, special: Special::Trash,
+        });
         for it in items.iter_mut() {
             if let Some(&s) = old.get(&it.launch) {
                 it.scale = s;
             }
-            let cache = a.icon_cache.entry(it.launch.clone()).or_insert_with(|| icons::load(&it.launch).map(icons::trim));
+            if it.windows.first().is_some() && matches!(it.pin, Pin::None) {
+                // abierta pero no anclada: nombre bonito ("Google Chrome")
+                it.name = sysinfo::app_name(&it.exe, &mut a.names);
+            }
+            let special = it.special;
+            let launch = it.launch.clone();
+            let cache = a.icon_cache.entry(it.launch.clone()).or_insert_with(|| match special {
+                Special::Launchpad => Some(launchpad_icon()),
+                Special::Trash => shell::image(shell::RECYCLE_BIN, 256),
+                Special::No => shell::image(&launch, 256).or_else(|| icons::load(&launch)).map(icons::trim),
+            });
             it.icon = cache.clone();
         }
         // soltar iconos de apps que ya no estan (para no ir juntando memoria)
@@ -284,7 +336,7 @@ fn dock_height(dpi: f32) -> f32 {
 }
 
 fn window_height(dpi: f32) -> f32 {
-    (ICON * MAG + PAD * 2.0 + DOT + 6.0) * dpi
+    (ICON * MAG + PAD * 2.0 + DOT + 6.0 + LABEL_H) * dpi
 }
 
 fn draw() {
@@ -335,6 +387,10 @@ fn draw() {
                 active: it.windows.contains(&fg),
                 dot_y: base + DOT * s * 0.55,
             }).collect(),
+            label: a.hover.filter(|_| a.mouse.is_some()).and_then(|i| {
+                let r = rects.get(i)?;
+                Some((a.items.get(i)?.name.clone(), r.0 + r.2 / 2.0, r.1 - 8.0 * s))
+            }),
         };
         surf.paint(&frame);
         surf.show(a.hwnd, m.left, y);
@@ -403,22 +459,23 @@ fn hit(x: f32, y: f32) -> Option<usize> {
 // ---------- acciones ----------
 
 fn activate(i: usize) {
-    let info = with_app(|a| a.items.get(i).map(|it| (it.windows.clone(), it.launch.clone()))).flatten();
-    let Some((wins, launch)) = info else { return };
+    let info = with_app(|a| a.items.get(i).map(|it| (it.windows.clone(), it.launch.clone(), it.special))).flatten();
+    let Some((wins, launch, special)) = info else { return };
+    match special {
+        Special::Launchpad => return launchpad::toggle(),
+        Special::Trash => return ui::open("shell:RecycleBinFolder"),
+        Special::No => {}
+    }
     unsafe {
         if wins.is_empty() {
-            ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), wide(&launch).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+            ui::open(&launch);
             return;
         }
         let fg = GetForegroundWindow();
         if wins.contains(&fg) {
             ShowWindow(fg, SW_MINIMIZE); // ya estaba al frente: se minimiza
         } else {
-            let h = wins[0];
-            if IsIconic(h) != 0 {
-                ShowWindow(h, SW_RESTORE);
-            }
-            SwitchToThisWindow(h, 1);
+            ui::bring_front(wins[0]);
         }
     }
 }
@@ -484,7 +541,7 @@ fn pin(i: usize, on: bool) {
                 let keep: Vec<&str> = list.lines().filter(|l| !l.trim().eq_ignore_ascii_case(&e)).collect();
                 let _ = std::fs::write(pins_file(), keep.join("\n") + "\n");
             }
-            Pin::None => {}
+            Pin::None | Pin::Fixed => {}
         }
     }
     rebuild();
@@ -492,52 +549,148 @@ fn pin(i: usize, on: bool) {
 }
 
 fn context_menu(hwnd: HWND, item: Option<usize>) {
+    use ui::MenuItem::*;
     const CLOSE: usize = 10;
     const PIN: usize = 11;
     const UNPIN: usize = 12;
+    const MINIMIZE: usize = 13;
+    const EMPTY_TRASH: usize = 14;
+    const OPEN: usize = 15;
     const AUTO: usize = 20;
     const QUIT: usize = 21;
     const CLASSIC: usize = 22;
-    let info = item.and_then(|i| with_app(|a| a.items.get(i).map(|it| (it.name.clone(), !it.windows.is_empty(), !matches!(it.pin, Pin::None), it.windows.clone()))).flatten());
-    unsafe {
-        let m = CreatePopupMenu();
-        if let Some((name, running, pinned, _)) = &info {
-            AppendMenuW(m, MF_STRING | MF_GRAYED, 0, wide(name).as_ptr());
-            AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-            if *running {
-                AppendMenuW(m, MF_STRING, CLOSE, wide("Cerrar").as_ptr());
+    const SPOT: usize = 23;
+    const PAD: usize = 24;
+    let info = item.and_then(|i| {
+        with_app(|a| a.items.get(i).map(|it| (it.name.clone(), it.windows.clone(), it.pin.clone(), it.special))).flatten()
+    });
+    let auto = autostart_on();
+    let mut items: Vec<ui::MenuItem> = Vec::new();
+    if let Some((name, wins, pin, special)) = &info {
+        items.push(Disabled(name));
+        items.push(Sep);
+        match special {
+            Special::Trash => {
+                items.push(Item(OPEN, "Abrir"));
+                items.push(Item(EMPTY_TRASH, "Vaciar papelera…"));
             }
-            if *pinned {
-                AppendMenuW(m, MF_STRING, UNPIN, wide("Quitar del dock").as_ptr());
-            } else {
-                AppendMenuW(m, MF_STRING, PIN, wide("Dejar en el dock").as_ptr());
+            Special::Launchpad => items.push(Item(PAD, "Abrir Launchpad")),
+            Special::No => {
+                if !wins.is_empty() {
+                    items.push(Item(MINIMIZE, "Minimizar"));
+                    items.push(Item(CLOSE, "Cerrar"));
+                } else {
+                    items.push(Item(OPEN, "Abrir"));
+                }
+                match pin {
+                    Pin::None => items.push(Item(PIN, "Dejar en el dock")),
+                    Pin::Fixed => {}
+                    _ => items.push(Item(UNPIN, "Quitar del dock")),
+                }
             }
-            AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
         }
-        AppendMenuW(m, MF_STRING | if autostart_on() { MF_CHECKED } else { 0 }, AUTO, wide("Abrir al iniciar Windows (en lugar del clásico)").as_ptr());
-        AppendMenuW(m, MF_STRING, CLASSIC, wide("Cambiar al MacDock clásico").as_ptr());
-        AppendMenuW(m, MF_STRING, QUIT, wide("Salir y volver a la barra de Windows").as_ptr());
-        let mut pt = POINT { x: 0, y: 0 };
-        GetCursorPos(&mut pt);
-        SetForegroundWindow(hwnd);
-        let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, std::ptr::null()) as usize;
-        PostMessageW(hwnd, WM_NULL, 0, 0);
-        DestroyMenu(m);
+        items.push(Sep);
+    }
+    items.push(Item(SPOT, "Spotlight (Alt + Espacio)"));
+    items.push(Item(PAD, "Launchpad (Alt + Shift + Espacio)"));
+    items.push(Sep);
+    items.push(Checked(AUTO, "Abrir al iniciar Windows (en lugar del clásico)", auto));
+    items.push(Item(CLASSIC, "Cambiar al MacDock clásico"));
+    items.push(Item(QUIT, "Salir y volver a la barra de Windows"));
+    let (x, y) = ui::cursor();
+    let cmd = ui::popup(hwnd, &items, x, y, false);
+    let wins = info.as_ref().map(|i| i.1.clone()).unwrap_or_default();
+    unsafe {
         match cmd {
             CLOSE => {
-                if let Some((_, _, _, wins)) = info {
-                    for h in wins {
-                        PostMessageW(h, WM_CLOSE, 0, 0);
-                    }
+                for h in wins {
+                    PostMessageW(h, WM_CLOSE, 0, 0);
                 }
+            }
+            MINIMIZE => {
+                for h in wins {
+                    ShowWindow(h, SW_MINIMIZE);
+                }
+            }
+            OPEN => activate(item.unwrap_or(0)),
+            EMPTY_TRASH => {
+                // Windows pregunta antes de borrar para siempre
+                windows_sys::Win32::UI::Shell::SHEmptyRecycleBinW(hwnd, std::ptr::null(), 0);
+                refresh_trash(true);
             }
             PIN => pin(item.unwrap_or(0), true),
             UNPIN => pin(item.unwrap_or(0), false),
-            AUTO => set_autostart(!autostart_on()),
-            QUIT => { DestroyWindow(hwnd); }
+            SPOT => spotlight::toggle(),
+            PAD => launchpad::toggle(),
+            AUTO => set_autostart(!auto),
+            QUIT => {
+                DestroyWindow(hwnd);
+            }
             CLASSIC => back_to_classic(hwnd),
             _ => {}
         }
+    }
+}
+
+fn trash_full() -> bool {
+    unsafe {
+        let mut q: windows_sys::Win32::UI::Shell::SHQUERYRBINFO = std::mem::zeroed();
+        q.cbSize = std::mem::size_of::<windows_sys::Win32::UI::Shell::SHQUERYRBINFO>() as u32;
+        windows_sys::Win32::UI::Shell::SHQueryRecycleBinW(std::ptr::null(), &mut q) == 0 && q.i64NumItems > 0
+    }
+}
+
+/// si la papelera paso de vacia a llena (o al reves), cambia su icono
+fn refresh_trash(force: bool) {
+    let full = trash_full();
+    let changed = with_app(|a| {
+        let c = a.trash_full != full || force;
+        a.trash_full = full;
+        if c {
+            a.icon_cache.remove("::trash");
+        }
+        c
+    })
+    .unwrap_or(false);
+    if changed {
+        rebuild();
+        draw();
+    }
+}
+
+/// un dibujo propio para el icono de Launchpad: cuadritos de colores sobre un fondo oscuro
+fn launchpad_icon() -> Pixmap {
+    let mut pm = Pixmap::new(256, 256).unwrap();
+    render::fill_rounded(&mut pm, (16.0, 16.0, 224.0, 224.0), 52.0, [44, 44, 52, 255]);
+    let colors = [
+        [255, 95, 87, 255], [255, 189, 46, 255], [40, 200, 64, 255],
+        [10, 132, 255, 255], [191, 90, 242, 255], [255, 55, 95, 255],
+        [100, 210, 255, 255], [255, 159, 10, 255], [48, 209, 88, 255],
+    ];
+    for (i, c) in colors.iter().enumerate() {
+        let (cx, cy) = ((i % 3) as f32, (i / 3) as f32);
+        render::fill_rounded(&mut pm, (52.0 + cx * 54.0, 52.0 + cy * 54.0, 42.0, 42.0), 11.0, *c);
+    }
+    pm
+}
+
+/// el titulo de la ventana activa: solo se escucha a esa app (escuchar a todas gastaria de mas)
+fn watch_titles(fg: HWND) {
+    unsafe {
+        if let Some(old) = with_app(|a| std::mem::replace(&mut a.name_hook, std::ptr::null_mut())) {
+            if !old.is_null() {
+                UnhookWinEvent(old);
+            }
+        }
+        if fg.is_null() {
+            return;
+        }
+        let pid = util::window_pid(fg);
+        if pid == 0 || pid == util::my_pid() {
+            return;
+        }
+        let h = SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, std::ptr::null_mut(), Some(win_event), pid, 0, WINEVENT_OUTOFCONTEXT);
+        with_app(|a| a.name_hook = h);
     }
 }
 
@@ -568,7 +721,12 @@ fn set_full_hidden(hwnd: HWND, hide: bool) {
     }).unwrap_or(false);
     if changed {
         unsafe { ShowWindow(hwnd, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE }) };
-        if !hide {
+        // la barra de arriba tambien se quita, y Alt+Tab vuelve a ser el de Windows (para no sacarte del juego)
+        menubar::set_full(hide);
+        switcher::set_enabled(!hide);
+        if hide {
+            with_app(|a| a.surface = None); // se suelta la memoria del dibujo mientras juegas
+        } else {
             draw();
         }
     }
@@ -581,10 +739,18 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
         return;
     }
     let Some(me) = with_app(|a| a.hwnd) else { return };
+    if event == EVENT_OBJECT_NAMECHANGE {
+        menubar::on_name_change(hwnd);
+        return;
+    }
     if event == EVENT_SYSTEM_FOREGROUND {
         // juego o video a pantalla completa: el dock se quita del camino
         set_full_hidden(me, winlist::is_fullscreen(hwnd));
-        draw(); // para mover el puntito de la app activa
+        menubar::on_foreground(hwnd);
+        watch_titles(hwnd);
+        if !with_app(|a| a.hidden_full).unwrap_or(false) {
+            draw(); // para mover el puntito de la app activa
+        }
     }
     // esperar un momento y revisar una sola vez aunque lleguen muchos avisos juntos
     SetTimer(me, TIMER_REFRESH, 150, None);
@@ -599,12 +765,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                 TrackMouseEvent(&mut tme);
             }
+            let hv = hit(x, y);
+            let changed = with_app(|a| { let c = a.hover != hv; a.hover = hv; c }).unwrap_or(false);
             update_targets();
             start_anim(hwnd);
+            if changed {
+                draw();
+            }
             0
         }
         WM_MOUSELEAVE => {
-            with_app(|a| a.mouse = None);
+            with_app(|a| { a.mouse = None; a.hover = None; });
             update_targets();
             start_anim(hwnd);
             0
@@ -638,6 +809,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     draw();
                 }
                 TIMER_TASKBAR => taskbar::keep_hidden(),
+                TIMER_TRASH => {
+                    if !with_app(|a| a.hidden_full).unwrap_or(true) {
+                        refresh_trash(false);
+                    }
+                }
                 _ => {}
             }
             0
@@ -655,6 +831,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.icon_cache.clear();
             });
             register_appbar(hwnd);
+            menubar::refresh_theme();
             rebuild();
             draw();
             0
@@ -667,6 +844,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_DESTROY => {
+            menubar::destroy();
             let mut abd = appbar_data(hwnd);
             SHAppBarMessage(ABM_REMOVE, &mut abd);
             if let Some(hooks) = with_app(|a| std::mem::take(&mut a.hooks)) {

@@ -21,6 +21,16 @@ fn class_name(h: HWND) -> String {
     from_wide(&buf[..n.max(0) as usize])
 }
 
+pub fn class_of(h: HWND) -> String {
+    class_name(h)
+}
+
+pub fn title_of(h: HWND) -> String {
+    let mut buf = [0u16; 512];
+    let n = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32) };
+    from_wide(&buf[..n.max(0) as usize])
+}
+
 fn cloaked(h: HWND) -> bool {
     let mut v: u32 = 0;
     unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED as u32, &mut v as *mut u32 as *mut _, 4) == 0 && v != 0 }

@@ -127,6 +127,30 @@ pub fn reg_set_string(key: &str, name: &str, value: &str) {
     }
 }
 
+pub fn reg_set_dword(key: &str, name: &str, value: u32) {
+    unsafe {
+        let mut hk: HKEY = std::ptr::null_mut();
+        if RegCreateKeyExW(HKEY_CURRENT_USER, wide(key).as_ptr(), 0, std::ptr::null(), 0, KEY_WRITE, std::ptr::null(), &mut hk, std::ptr::null_mut()) != 0 {
+            return;
+        }
+        RegSetValueExW(hk, wide(name).as_ptr(), 0, windows_sys::Win32::System::Registry::REG_DWORD, &value as *const u32 as *const u8, 4);
+        RegCloseKey(hk);
+    }
+}
+
+/// cambia Windows entero a modo claro u oscuro (como el sol/luna de la barra del clasico)
+pub fn set_light_theme(light: bool) {
+    let k = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+    reg_set_dword(k, "AppsUseLightTheme", light as u32);
+    reg_set_dword(k, "SystemUsesLightTheme", light as u32);
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE};
+        let s = wide("ImmersiveColorSet");
+        let mut r = 0usize;
+        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, s.as_ptr() as isize, SMTO_ABORTIFHUNG, 1000, &mut r);
+    }
+}
+
 pub fn reg_delete(key: &str, name: &str) {
     unsafe {
         let mut hk: HKEY = std::ptr::null_mut();
