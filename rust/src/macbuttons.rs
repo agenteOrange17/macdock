@@ -802,7 +802,7 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: usize, lp: isiz
             let h = t as HWND;
             match i {
                 0 => { PostMessageW(h, WM_SYSCOMMAND, SC_CLOSE as usize, 0); }
-                1 => { PostMessageW(h, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0); }
+                1 => crate::minfx::minimize(h),
                 _ => {
                     let fr = frame_of(h);
                     let wa = ui::monitor_of(h).rcWork;

@@ -27,6 +27,7 @@ mod lnk;
 mod macbuttons;
 mod macwin;
 mod menu;
+mod minfx;
 mod menubar;
 mod notifcenter;
 mod optimize;
@@ -88,6 +89,7 @@ const TIMER_EDGE: usize = 5;
 const TIMER_WATCH: usize = 6;
 const TIMER_SLIDE: usize = 7;
 const TIMER_RMB: usize = 8;
+const TIMER_BOUNCE: usize = 9; // rebote al abrir una app (opcional)
 
 thread_local! {
     // tamaño de iconos y lupa (Opciones del dock)
@@ -176,6 +178,7 @@ struct App {
     name_hook: HWINEVENTHOOK,
     names: HashMap<String, String>,
     new_downloads: usize, // numerito en Descargas: lo que llego desde la ultima vez que abriste la pila
+    bouncing: HashMap<String, std::time::Instant>, // apps que se estan abriendo (rebotan hasta que sale su ventana)
 }
 
 /// arrastrar un icono anclado para cambiarlo de lugar
@@ -257,7 +260,7 @@ fn main() {
             *a.borrow_mut() = Some(App {
                 hwnd, items: Vec::new(), icon_cache: HashMap::new(), rects: Vec::new(), mouse: None, dpi,
                 light: util::light_theme(), hidden_full: false, surface: None, hooks: Vec::new(), taskbar_created, animating: false,
-                hover: None, slide: 0.0, slide_target: 0.0, trash_full: trash_full(), name_hook: std::ptr::null_mut(), names: HashMap::new(), new_downloads: 0,
+                hover: None, slide: 0.0, slide_target: 0.0, trash_full: trash_full(), name_hook: std::ptr::null_mut(), names: HashMap::new(), new_downloads: 0, bouncing: HashMap::new(),
             })
         });
 
@@ -962,7 +965,16 @@ fn draw() {
             background: bg,
             separator: sep_x.map(|x| (x, bg.1 + PAD * s, bg.3 - PAD * s * 2.0)),
             icons: a.items.iter().zip(rects.iter()).map(|(it, r)| render::IconDraw {
-                rect: *r,
+                rect: match a.bouncing.get(&it.launch) {
+                    // salta: medio segundo por rebote, cada vez un poco mas bajito
+                    Some(t0) => {
+                        let t = t0.elapsed().as_secs_f32();
+                        let k = (t / 0.5).fract();
+                        let hgt = ICON() * s * 0.35 * (1.0 - (t / 3.0).min(0.6));
+                        (r.0, r.1 - hgt * (k * std::f32::consts::PI).sin(), r.2, r.3)
+                    }
+                    None => *r,
+                },
                 pixmap: it.icon.as_ref(),
                 running: !it.windows.is_empty(),
                 active: it.windows.contains(&fg),
@@ -1072,11 +1084,15 @@ fn activate(i: usize) {
     unsafe {
         if wins.is_empty() {
             ui::open(&launch);
+            if util::setting("rebote", false) {
+                with_app(|a| a.bouncing.insert(launch.clone(), std::time::Instant::now()));
+                SetTimer(with_app(|a| a.hwnd).unwrap_or(std::ptr::null_mut()), TIMER_BOUNCE, 16, None);
+            }
             return;
         }
         let fg = GetForegroundWindow();
         if wins.contains(&fg) {
-            ShowWindow(fg, SW_MINIMIZE); // ya estaba al frente: se minimiza
+            minfx::minimize(fg); // ya estaba al frente: se minimiza
         } else {
             ui::bring_front(wins[0]);
         }
@@ -1233,7 +1249,11 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
                 }
             }
             MINIMIZE => {
-                for h in wins {
+                for (k, h) in wins.into_iter().enumerate() {
+                    if k == 0 {
+                        minfx::minimize(h); // la primera con animacion (si esta prendida)
+                        continue;
+                    }
                     ShowWindow(h, SW_MINIMIZE);
                 }
             }
@@ -1525,6 +1545,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     if !moving {
                         KillTimer(hwnd, TIMER_ANIM); // quieto: cero trabajo
                         with_app(|a| a.animating = false);
+                    }
+                }
+                TIMER_BOUNCE => {
+                    // deja de rebotar cuando ya salio su ventana (o a los pocos segundos)
+                    let left = with_app(|a| {
+                        let open: std::collections::HashSet<String> = a.items.iter().filter(|i| !i.windows.is_empty()).map(|i| i.launch.clone()).collect();
+                        a.bouncing.retain(|k, t| {
+                            let e = t.elapsed().as_secs_f32();
+                            // termina el rebote que va (para no quedarse en el aire) y luego para
+                            !(e > 3.0 || (open.contains(k) && (e / 0.5).fract() < 0.1 && e > 0.5))
+                        });
+                        a.bouncing.len()
+                    })
+                    .unwrap_or(0);
+                    draw();
+                    if left == 0 {
+                        KillTimer(hwnd, TIMER_BOUNCE);
                     }
                 }
                 TIMER_REFRESH => {

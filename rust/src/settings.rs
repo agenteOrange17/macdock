@@ -85,10 +85,12 @@ const SECTIONS: &[Section] = &[
         name: "Apariencia",
         glyph: '\u{E790}',
         rows: &[
-            RowK::Toggle("Modo ligero", "Para gastar lo mínimo: sin lupa, animaciones, widgets ni botones de Mac.", Act::Light),
+            RowK::Toggle("Modo ligero", "Para gastar lo mínimo: apaga lupa, animaciones, widgets y botones de Mac.", Act::Light),
             RowK::Toggle("Modo oscuro", "Windows y MacDock en oscuro.", Act::DarkNow),
             RowK::Toggle("Claro de día, oscuro de noche", "Cambia solo con la hora.", Act::Opt(10, "tema_auto", false)),
-            RowK::Toggle("Animaciones suaves", "Se ve más bonito, pero gasta un poco más.", Act::Animations),
+            RowK::Toggle("Animaciones suaves", "Lupa, dock y Launchpad con movimiento suave.", Act::Animations),
+            RowK::Toggle("Rebote al abrir una app", "El icono salta hasta que sale la ventana.", Act::Flag("rebote", false)),
+            RowK::Toggle("Minimizar con animación", "La ventana se encoge y cae hacia el dock.", Act::Flag("animacion_minimizar", false)),
         ],
     },
     Section {
@@ -232,8 +234,10 @@ fn set_light(on: bool) {
     if on {
         let widgets: Vec<&str> = crate::widgets::KINDS.iter().copied().filter(|k| crate::widgets::is_on(k)).collect();
         let saved = format!(
-            "lupa={}\r\nanimaciones={}\r\nbotones_mac={}\r\nwidgets={}\r\n",
+            "lupa={}\r\nrebote={}\r\nminimizar={}\r\nanimaciones={}\r\nbotones_mac={}\r\nwidgets={}\r\n",
             util::setting("lupa", true) as u8,
+            util::setting("rebote", false) as u8,
+            util::setting("animacion_minimizar", false) as u8,
             util::animations() as u8,
             crate::macbuttons::is_enabled() as u8,
             widgets.join(",")
@@ -243,6 +247,8 @@ fn set_light(on: bool) {
             crate::apply_option(dock, 5);
         }
         util::set_animations(false);
+        util::set_setting("rebote", false);
+        util::set_setting("animacion_minimizar", false);
         crate::macbuttons::set_enabled(false);
         util::set_setting("botones_mac", false);
         for k in widgets {
@@ -255,6 +261,8 @@ fn set_light(on: bool) {
             crate::apply_option(dock, 5);
         }
         util::set_animations(get("animaciones") == "1");
+        util::set_setting("rebote", get("rebote") == "1");
+        util::set_setting("animacion_minimizar", get("minimizar") == "1");
         if get("botones_mac") == "1" {
             crate::macbuttons::set_enabled(true);
             util::set_setting("botones_mac", true);
