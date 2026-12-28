@@ -167,7 +167,8 @@ Va por partes:
 1. **Ya está:** el dock (con lupa, nombre al pasar el mouse, Launchpad y Papelera), las apps abiertas con su puntito, esconder la barra de Windows y regresarla al salir, y quitarse del camino en juegos y pantalla completa.
 2. **Ya está:** la barra de arriba (menú del sistema, app activa, menú Ventana para acomodar ventanas, modo claro/oscuro, red, volumen, batería y reloj), Alt+Tab estilo Mac, Spotlight (Alt + Espacio: apps, ajustes, lugares, acciones, cuentas, archivos y web) y Launchpad (Alt + Shift + Espacio).
 3. **Ya está:** menús con estilo de Mac (redondeados, con sombra), la letra Inter del clásico y los botones de Mac en las ventanas (misma lista de apps que el clásico).
-4. Después: fondos, widgets, Centro de Control y de Notificaciones, música, Reloj, Concentración, Monitor de Actividad, Optimizar y modo juego.
+4. **Ya está:** Centro de Control (Wi-Fi, Bluetooth, No molestar, modo oscuro, brillo, volumen y música), Centro de Notificaciones (fecha, calendario, música y batería), Monitor de Actividad y modo juego (el juego primero y alto rendimiento con cargador).
+5. Después: fondos, widgets, Reloj, Concentración y Optimizar.
 
 Usa las mismas apps ancladas que el clásico, así que al cambiar no tienes que acomodar nada otra vez.
 

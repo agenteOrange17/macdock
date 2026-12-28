@@ -338,6 +338,7 @@ fn system_menu(hwnd: HWND, x: i32, y: i32) {
         Item(2, "Acerca de este equipo"),
         Sep,
         Item(3, "Configuración"),
+        Item(10, "Monitor de Actividad"),
         Item(4, "Administrador de tareas"),
         Sep,
         Item(5, "Suspender"),
@@ -352,6 +353,7 @@ fn system_menu(hwnd: HWND, x: i32, y: i32) {
         2 => ui::open("ms-settings:about"),
         3 => ui::open("ms-settings:"),
         4 => ui::open("taskmgr.exe"),
+        10 => crate::activity::open(),
         5 => unsafe {
             SetSuspendState(0, 0, 0);
         },

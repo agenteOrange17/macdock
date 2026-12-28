@@ -256,3 +256,33 @@ pub fn theme(light: bool) -> Theme {
         Theme { panel: [34, 34, 38, 238], fg: [245, 245, 247, 255], dim: [245, 245, 247, 150], edge: [255, 255, 255, 46], select: [10, 110, 245, 255] }
     }
 }
+
+/// botones de ventana de Mac (rojo, amarillo, verde) en (x, y); `symbols`: con los dibujitos (mouse encima)
+pub fn traffic_lights(pm: &mut Pixmap, x: f32, y: f32, s: f32, active: bool, symbols: bool, light: bool) {
+    let fill = [[255, 95, 87, 255], [254, 188, 46, 255], [40, 200, 64, 255]];
+    let edge = [[224, 68, 62, 255], [222, 161, 35, 255], [26, 171, 41, 255]];
+    let off = if light { [206, 206, 210, 255] } else { [78, 78, 84, 255] };
+    let d = 12.5 * s;
+    for i in 0..3 {
+        let cx = x + d / 2.0 + i as f32 * 20.0 * s;
+        let cy = y + d / 2.0;
+        let on = active || symbols;
+        fill_circle(pm, cx, cy, d / 2.0, if on { edge[i] } else { [0, 0, 0, 40] });
+        fill_circle(pm, cx, cy, d / 2.0 - (0.7 * s).max(0.8), if on { fill[i] } else { off });
+        if symbols && i == 0 {
+            let k = d * 0.21;
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx - k, cy - k);
+            pb.line_to(cx + k, cy + k);
+            pb.move_to(cx - k, cy + k);
+            pb.line_to(cx + k, cy - k);
+            if let Some(p) = pb.finish() {
+                let mut paint = Paint::default();
+                paint.anti_alias = true;
+                paint.set_color(Color::from_rgba8(90, 0, 0, 215));
+                let st = Stroke { width: (1.05 * s).max(1.0), line_cap: tiny_skia::LineCap::Round, ..Default::default() };
+                pm.stroke_path(&p, &paint, &st, Transform::identity(), None);
+            }
+        }
+    }
+}

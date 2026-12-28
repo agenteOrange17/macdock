@@ -65,6 +65,7 @@ const PLACES: &[(&str, &str, &str, char)] = &[
     ("Escritorio", "escritorio desktop", "shell:Desktop", '\u{E8FC}'),
     ("Papelera", "papelera basura reciclaje", "shell:RecycleBinFolder", '\u{E74D}'),
     ("Administrador de tareas", "administrador tareas procesos", "taskmgr.exe", '\u{E9D9}'),
+    ("Monitor de Actividad", "monitor actividad memoria procesador cpu ram", "::activity", '\u{E9D9}'),
 ];
 
 struct Spot {
@@ -208,6 +209,7 @@ fn run(i: usize) {
     }
     close();
     match act {
+        Action::Open(t) if t == "::activity" => crate::activity::open(),
         Action::Open(t) => ui::open(&t),
         Action::Lock => ui::press(&[ui::VK_LWIN, b'L']),
         Action::Sleep => unsafe {

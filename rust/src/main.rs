@@ -9,9 +9,11 @@
 
 #![windows_subsystem = "windows"]
 
+mod activity;
 mod applist;
 mod calc;
 mod controlcenter;
+mod gamemode;
 mod icons;
 mod input;
 mod launchpad;
@@ -20,6 +22,7 @@ mod macbuttons;
 mod menu;
 mod menubar;
 mod notifcenter;
+mod procs;
 mod render;
 mod shell;
 mod spotlight;
@@ -128,6 +131,7 @@ fn main() {
     std::panic::set_hook(Box::new(|info| {
         util::log(&format!("error: {}", info));
         taskbar::restore();
+        gamemode::unboost();
     }));
 
     unsafe {
@@ -185,6 +189,7 @@ fn main() {
         });
 
         taskbar::hide();
+        gamemode::fix_leftover();
         register_appbar(hwnd);
         // Windows avisa cuando una ventana aparece, desaparece, se cierra o cambia la ventana activa
         let hooks = vec![
@@ -568,6 +573,8 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
     const SPOT: usize = 23;
     const PAD: usize = 24;
     const MACBTN: usize = 25;
+    const ACTIVITY: usize = 26;
+    const GAME: usize = 27;
     let info = item.and_then(|i| {
         with_app(|a| a.items.get(i).map(|it| (it.name.clone(), it.windows.clone(), it.pin.clone(), it.special))).flatten()
     });
@@ -600,7 +607,10 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
     }
     items.push(Item(SPOT, "Spotlight (Alt + Espacio)"));
     items.push(Item(PAD, "Launchpad (Alt + Shift + Espacio)"));
+    items.push(Item(ACTIVITY, "Monitor de Actividad"));
+    items.push(Sep);
     items.push(Checked(MACBTN, "Botones de Mac en las ventanas", macbuttons::is_enabled()));
+    items.push(Checked(GAME, "Modo juego: el juego primero (y alto rendimiento con cargador)", util::setting("modo_juego", true)));
     items.push(Sep);
     items.push(Checked(AUTO, "Abrir al iniciar Windows (en lugar del clásico)", auto));
     items.push(Item(CLASSIC, "Cambiar al MacDock clásico"));
@@ -631,6 +641,14 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
             SPOT => spotlight::toggle(),
             PAD => launchpad::toggle(),
             AUTO => set_autostart(!auto),
+            ACTIVITY => activity::open(),
+            GAME => {
+                let on = !util::setting("modo_juego", true);
+                util::set_setting("modo_juego", on);
+                if !on {
+                    gamemode::unboost();
+                }
+            }
             MACBTN => {
                 let on = !macbuttons::is_enabled();
                 macbuttons::set_enabled(on);
@@ -741,6 +759,7 @@ fn set_full_hidden(hwnd: HWND, hide: bool) {
         if hide {
             with_app(|a| a.surface = None); // se suelta la memoria del dibujo mientras juegas
         } else {
+            gamemode::unboost();
             draw();
         }
     }
@@ -759,7 +778,20 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
     }
     if event == EVENT_SYSTEM_FOREGROUND {
         // juego o video a pantalla completa: el dock se quita del camino
-        set_full_hidden(me, winlist::is_fullscreen(hwnd));
+        let full = winlist::is_fullscreen(hwnd);
+        set_full_hidden(me, full);
+        if full {
+            // a un juego se le da prioridad (a navegadores y reproductores de video no hace falta)
+            let pid = util::window_pid(hwnd);
+            let path = util::process_path(pid).to_lowercase();
+            let stem = std::path::Path::new(&path).file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+            let not_game = ["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "vlc", "mpc-hc64", "mpc-be64", "powerpnt", "explorer", "applicationframehost"];
+            if winlist::is_game_path(&path) || !not_game.contains(&stem.as_str()) {
+                gamemode::boost(pid);
+            }
+        } else {
+            gamemode::unboost();
+        }
         menubar::on_foreground(hwnd);
         watch_titles(hwnd);
         if !with_app(|a| a.hidden_full).unwrap_or(false) {
@@ -854,6 +886,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_QUERYENDSESSION => 1,
         WM_ENDSESSION => {
             if wp != 0 {
+                gamemode::unboost();
                 taskbar::restore();
             }
             0
@@ -861,6 +894,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_DESTROY => {
             menubar::destroy();
             macbuttons::shutdown(); // las ventanas vuelven a tener sus bordes de Windows
+            gamemode::unboost();
             let mut abd = appbar_data(hwnd);
             SHAppBarMessage(ABM_REMOVE, &mut abd);
             if let Some(hooks) = with_app(|a| std::mem::take(&mut a.hooks)) {
