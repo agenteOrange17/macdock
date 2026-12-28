@@ -154,8 +154,19 @@ pub fn destroy() {
 
 /// se conecto o desconecto un monitor, o cambio la resolucion: barras nuevas
 pub fn monitors_changed() {
-    destroy_windows();
-    make_windows();
+    // Windows avisa muy seguido (al cambiar la resolucion un juego, al despertar las pantallas...):
+    // si las pantallas son las mismas, solo se vuelve a dibujar
+    let now = ui::monitors();
+    let same = with(|b| b.wins.len() == now.len() && b.wins.iter().zip(now.iter()).all(|(w, m)| same_rect(&w.mon, m))).unwrap_or(false);
+    if !same {
+        destroy_windows();
+        make_windows();
+    } else {
+        let list: Vec<(HWND, RECT, f32)> = with(|b| b.wins.iter_mut().map(|w| { w.dpi = ui::dpi_of_monitor(&w.mon); (w.hwnd, w.mon, w.dpi) }).collect()).unwrap_or_default();
+        for (h, m, d) in list {
+            unsafe { register_appbar(h, m, d) };
+        }
+    }
     redraw(true);
 }
 

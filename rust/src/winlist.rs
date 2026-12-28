@@ -102,9 +102,11 @@ pub fn app_windows() -> Vec<AppWindow> {
 
 /// ¿esa ventana ocupa todo su monitor (juego, video o presentacion a pantalla completa)?
 /// programas de fondos animados: ponen una ventana del tamaño de la pantalla, pero no son un juego
-const WALLPAPER_APPS: [&str; 10] = [
+const WALLPAPER_APPS: [&str; 16] = [
     "wallpaper32.exe", "wallpaper64.exe", "webwallpaper32.exe", "lively.exe", "livelywpf.exe", "livelycefsharp.exe",
     "rainmeter.exe", "wallpaperengine.exe", "deskscapes.exe", "explorer.exe",
+    // piezas de Windows
+    "searchhost.exe", "searchapp.exe", "startmenuexperiencehost.exe", "shellexperiencehost.exe", "textinputhost.exe", "lockapp.exe",
 ];
 
 /// ¿esa ventana es un juego o video a pantalla completa?
@@ -116,7 +118,9 @@ pub fn is_fullscreen(h: HWND) -> bool {
     }
     unsafe {
         let cls = class_name(h);
-        if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "SHELLDLL_DefView") {
+        // el escritorio y las piezas de Windows (menu Inicio, busqueda, centro de acciones, teclado tactil):
+        // algunas son del tamaño de la pantalla pero no son pantalla completa
+        if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "SHELLDLL_DefView" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow" | "ForegroundStaging" | "MultitaskingViewFrame" | "TaskSwitcherWnd") {
             return false;
         }
         if IsWindowVisible(h) == 0 || IsZoomed(h) != 0 {
