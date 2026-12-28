@@ -53,6 +53,20 @@ const KEEP: &[&str] = &[
     "amdrssrcext.exe", "msiafterburner.exe", "rtss.exe",
 ];
 
+/// partes de Windows que usan otras apps por dentro (WhatsApp, Widgets, Teams...): cerrarlas romperia esas apps,
+/// asi que solo se pueden frenar
+pub const CANT_CLOSE: &[&str] = &["msedgewebview2.exe", "applicationframehost.exe", "runtimebroker.exe", "dllhost.exe"];
+
+/// cambiaste algo en "Turbo al jugar" con el juego abierto: se aplica de una vez (no hasta la proxima partida)
+pub fn apply_now() {
+    let pid = GM.with(|g| g.try_borrow().map(|g| g.pid).unwrap_or(0));
+    if pid == 0 {
+        return;
+    }
+    close_chosen(pid);
+    calm_background(); // las que pasaste a "Normal" regresan, las que pasaste a "Frenar" se frenan
+}
+
 /// ¿este programa nunca se frena ni se cierra al jugar?
 pub fn always_kept(file: &str) -> bool {
     KEEP.contains(&file) || crate::procs::CRITICAL.contains(&file)
@@ -223,7 +237,13 @@ fn calm_background() {
             continue; // el juego y sus ayudantes
         }
         let file = std::path::Path::new(&path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-        if always_kept(&file) || choices.get(&file).map(|c| *c != crate::turbo::Choice::Calm).unwrap_or(false) {
+        let chosen = choices.get(&file).copied();
+        let skip = match chosen {
+            Some(crate::turbo::Choice::Normal) => true,
+            Some(crate::turbo::Choice::Close) => !CANT_CLOSE.contains(&file.as_str()), // se cierra (o ya se cerro)
+            _ => false,
+        };
+        if always_kept(&file) || skip {
             continue; // las que elegiste dejar normales (o cerrar) no se frenan
         }
         for pid in g.pids {
@@ -402,13 +422,19 @@ pub fn boost(pid: u32) {
     close_chosen(pid);
     calm_background();
     pause_services();
+    let n = GM.with(|g| g.try_borrow().map(|g| g.calmed.len()).unwrap_or(0));
+    util::log(&format!("modo juego: {} — {} procesos de fondo frenados", util::process_path(pid), n));
 }
 
 /// cierra las apps que elegiste cerrar al jugar: como darle a la X. Si despues de unos segundos ya no tiene
 /// ventanas a la vista pero sigue corriendo de fondo (junto al reloj), se termina; si pregunto algo (guardar), se queda.
 fn close_chosen(game_pid: u32) {
     let choices = crate::turbo::choices();
-    let targets: HashSet<String> = choices.iter().filter(|(k, c)| **c == crate::turbo::Choice::Close && !always_kept(k)).map(|(k, _)| k.clone()).collect();
+    let targets: HashSet<String> = choices
+        .iter()
+        .filter(|(k, c)| **c == crate::turbo::Choice::Close && !always_kept(k) && !CANT_CLOSE.contains(&k.as_str()))
+        .map(|(k, _)| k.clone())
+        .collect();
     if targets.is_empty() {
         return;
     }
@@ -417,6 +443,7 @@ fn close_chosen(game_pid: u32) {
     for w in crate::winlist::app_windows() {
         let f = file_of(&w.exe);
         if targets.contains(&f) && f != game_file {
+            util::log(&format!("turbo: cerrando {}", f));
             unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(w.hwnd, windows_sys::Win32::UI::WindowsAndMessaging::WM_CLOSE, 0, 0) };
         }
     }
@@ -426,6 +453,7 @@ fn close_chosen(game_pid: u32) {
         for g in crate::procs::Sampler::new().sample() {
             let f = file_of(&g.path);
             if targets.contains(&f) && f != game_file && !still_windows.contains(&f) {
+                util::log(&format!("turbo: {} seguia de fondo, se termino", f));
                 crate::procs::kill(&g.pids);
             }
         }

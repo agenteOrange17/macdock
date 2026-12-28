@@ -3,6 +3,8 @@
 // Para no chocar con el menu de Windows (que sale al dar clic derecho sobre un icono), solo aparece
 // cuando los iconos del escritorio estan ocultos; con iconos, se usa el de Windows.
 // Revisa el boton derecho del mouse solo mientras hace falta (iconos ocultos y la opcion prendida).
+// Abajo agrega las opciones REALES del menu de Windows (Ver, Nuevo, Pegar, NVIDIA, Git...) con el mismo estilo;
+// las que tienen mas opciones abren un segundo menu. Al elegir una, la hace Windows.
 
 use std::cell::Cell;
 
@@ -12,6 +14,204 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ui::{self, MenuItem};
 use crate::{util, winlist};
+
+// ---------- menu real de Windows (COM llamado a mano) ----------
+
+const IID_ICONTEXTMENU2: windows_sys::core::GUID =
+    windows_sys::core::GUID { data1: 0x000214f4, data2: 0, data3: 0, data4: [0xc0, 0, 0, 0, 0, 0, 0, 0x46] };
+const FIRST: u32 = 1;
+
+unsafe fn vfn(obj: *mut std::ffi::c_void, idx: usize) -> usize {
+    *(*(obj as *const *const usize)).add(idx)
+}
+unsafe fn release(obj: *mut std::ffi::c_void) {
+    if !obj.is_null() {
+        let f: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32 = std::mem::transmute(vfn(obj, 2));
+        f(obj);
+    }
+}
+
+#[repr(C)]
+struct InvokeInfo {
+    cb: u32,
+    mask: u32,
+    hwnd: HWND,
+    verb: *const u8,
+    params: *const u8,
+    dir: *const u8,
+    show: i32,
+    hotkey: u32,
+    icon: *mut std::ffi::c_void,
+}
+
+struct ShellMenu {
+    cm: *mut std::ffi::c_void,
+    menu: HMENU,
+}
+
+impl Drop for ShellMenu {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.menu.is_null() {
+                DestroyMenu(self.menu);
+            }
+            release(self.cm);
+        }
+    }
+}
+
+struct Entry {
+    text: String,
+    id: u32,
+    enabled: bool,
+    checked: bool,
+    sub: HMENU,
+}
+
+impl ShellMenu {
+    fn load(owner: HWND) -> Option<ShellMenu> {
+        unsafe {
+            let mut desk: *mut std::ffi::c_void = std::ptr::null_mut();
+            if windows_sys::Win32::UI::Shell::SHGetDesktopFolder(&mut desk) != 0 || desk.is_null() {
+                return None;
+            }
+            // IShellFolder::CreateViewObject (lugar 8)
+            let cvo: unsafe extern "system" fn(*mut std::ffi::c_void, HWND, *const windows_sys::core::GUID, *mut *mut std::ffi::c_void) -> i32 =
+                std::mem::transmute(vfn(desk, 8));
+            let mut cm: *mut std::ffi::c_void = std::ptr::null_mut();
+            let hr = cvo(desk, owner, &IID_ICONTEXTMENU2, &mut cm);
+            release(desk);
+            if hr != 0 || cm.is_null() {
+                return None;
+            }
+            let menu = CreatePopupMenu();
+            let sm = ShellMenu { cm, menu };
+            // IContextMenu::QueryContextMenu (lugar 3)
+            let q: unsafe extern "system" fn(*mut std::ffi::c_void, HMENU, u32, u32, u32, u32) -> i32 = std::mem::transmute(vfn(cm, 3));
+            if menu.is_null() || q(cm, menu, 0, FIRST, 0x7FFF, 0) < 0 {
+                return None;
+            }
+            Some(sm)
+        }
+    }
+
+    /// las opciones de un menu (o submenu) de Windows, sin las que Windows dibuja a mano
+    fn entries(&self, menu: HMENU) -> Vec<Entry> {
+        let mut out: Vec<Entry> = Vec::new();
+        unsafe {
+            let n = GetMenuItemCount(menu);
+            for i in 0..n.max(0) {
+                let mut mii: MENUITEMINFOW = std::mem::zeroed();
+                mii.cbSize = std::mem::size_of::<MENUITEMINFOW>() as u32;
+                mii.fMask = MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_FTYPE | MIIM_STRING;
+                if GetMenuItemInfoW(menu, i as u32, 1, &mut mii) == 0 {
+                    continue;
+                }
+                if mii.fType & MFT_SEPARATOR != 0 {
+                    if out.last().map(|e| !e.text.is_empty()).unwrap_or(false) {
+                        out.push(Entry { text: String::new(), id: 0, enabled: false, checked: false, sub: std::ptr::null_mut() });
+                    }
+                    continue;
+                }
+                if mii.cch == 0 {
+                    continue;
+                }
+                let mut buf = vec![0u16; mii.cch as usize + 1];
+                mii.fMask = MIIM_STRING;
+                mii.dwTypeData = buf.as_mut_ptr();
+                mii.cch += 1;
+                if GetMenuItemInfoW(menu, i as u32, 1, &mut mii) == 0 {
+                    continue;
+                }
+                let raw = String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(buf.len())]);
+                let text = raw.split('\t').next().unwrap_or("").replace('&', "").trim().to_string();
+                if text.is_empty() {
+                    continue;
+                }
+                out.push(Entry {
+                    text,
+                    id: mii.wID,
+                    enabled: mii.fState & (MFS_DISABLED | MFS_GRAYED) == 0,
+                    checked: mii.fState & MFS_CHECKED != 0,
+                    sub: mii.hSubMenu,
+                });
+            }
+        }
+        while out.last().map(|e| e.text.is_empty()).unwrap_or(false) {
+            out.pop();
+        }
+        out
+    }
+
+    /// Windows llena algunos submenus (como "Nuevo") solo cuando se van a abrir
+    fn init_sub(&self, sub: HMENU, pos: usize) {
+        unsafe {
+            // IContextMenu2::HandleMenuMsg (lugar 6) con WM_INITMENUPOPUP
+            let h: unsafe extern "system" fn(*mut std::ffi::c_void, u32, usize, isize) -> i32 = std::mem::transmute(vfn(self.cm, 6));
+            h(self.cm, WM_INITMENUPOPUP, sub as usize, pos as isize);
+        }
+    }
+
+    fn invoke(&self, owner: HWND, id: u32) {
+        unsafe {
+            let info = InvokeInfo {
+                cb: std::mem::size_of::<InvokeInfo>() as u32,
+                mask: 0,
+                hwnd: owner,
+                verb: (id - FIRST) as usize as *const u8,
+                params: std::ptr::null(),
+                dir: std::ptr::null(),
+                show: SW_SHOWNORMAL,
+                hotkey: 0,
+                icon: std::ptr::null_mut(),
+            };
+            let f: unsafe extern "system" fn(*mut std::ffi::c_void, *const InvokeInfo) -> i32 = std::mem::transmute(vfn(self.cm, 4));
+            f(self.cm, &info);
+        }
+    }
+}
+
+const WIN_BASE: usize = 1000;
+
+/// muestra un submenu de Windows con estilo Mac (y sus submenus, uno tras otro); devuelve el id elegido
+fn sub_popup(sm: &ShellMenu, owner: HWND, entries: &[Entry], x: i32, y: i32) -> Option<u32> {
+    let items: Vec<MenuItem> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            if e.text.is_empty() {
+                MenuItem::Sep
+            } else if !e.enabled {
+                MenuItem::Disabled(e.text.as_str())
+            } else if e.checked {
+                MenuItem::Checked(WIN_BASE + i, e.text.as_str(), true)
+            } else {
+                MenuItem::Item(WIN_BASE + i, e.text.as_str())
+            }
+        })
+        .collect();
+    let picked = ui::popup(owner, &items, x, y, true);
+    pick_entry(sm, owner, entries, picked, x, y)
+}
+
+fn pick_entry(sm: &ShellMenu, owner: HWND, entries: &[Entry], picked: usize, x: i32, y: i32) -> Option<u32> {
+    let i = picked.checked_sub(WIN_BASE)?;
+    let e = entries.get(i)?;
+    if e.sub.is_null() {
+        return Some(e.id);
+    }
+    sm.init_sub(e.sub, i);
+    let inner = sm.entries(e.sub);
+    if inner.is_empty() {
+        return None;
+    }
+    sub_popup(sm, owner, &inner, x + 12, y + 12)
+}
+
+/// texto con flechita para las opciones que abren otro menu
+fn label(e: &Entry) -> String {
+    if e.sub.is_null() { e.text.clone() } else { format!("{}  ›", e.text) }
+}
 
 thread_local! {
     static RMB: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
@@ -112,8 +312,50 @@ pub fn show(owner: HWND, x: i32, y: i32) {
         Item(11, "Configuración de pantalla"),
         Item(12, "Personalizar"),
     ];
+    // opciones de Windows abajo (Nuevo, Pegar, Ver, programas como NVIDIA o Git...)
+    let sm = ShellMenu::load(owner);
+    let win: Vec<Entry> = sm.as_ref().map(|m| m.entries(m.menu)).unwrap_or_default();
+    // las que ya estan arriba con estilo Mac no se repiten
+    let skip = ["Actualizar", "Refresh", "Configuración de pantalla", "Display settings", "Personalizar", "Personalize", "Ordenar por", "Sort by"];
+    let labels: Vec<String> = win.iter().map(label).collect();
+    let mut items: Vec<MenuItem> = items.to_vec();
+    let mut any = false;
+    for (i, e) in win.iter().enumerate() {
+        if e.text.is_empty() {
+            if any && !matches!(items.last(), Some(Sep)) {
+                items.push(Sep);
+            }
+            continue;
+        }
+        if skip.iter().any(|s| e.text.eq_ignore_ascii_case(s)) {
+            continue;
+        }
+        if !any {
+            items.push(Sep);
+            any = true;
+        }
+        items.push(if !e.enabled {
+            Disabled(labels[i].as_str())
+        } else if e.checked {
+            Checked(WIN_BASE + i, labels[i].as_str(), true)
+        } else {
+            Item(WIN_BASE + i, labels[i].as_str())
+        });
+    }
+    while matches!(items.last(), Some(Sep)) {
+        items.pop();
+    }
     let (dv, _) = desktop_view();
-    match ui::popup(owner, &items, x, y, true) {
+    let picked = ui::popup(owner, &items, x, y, true);
+    if picked >= WIN_BASE {
+        if let Some(sm) = sm.as_ref() {
+            if let Some(id) = pick_entry(sm, owner, &win, picked, x, y) {
+                sm.invoke(owner, id);
+            }
+        }
+        return;
+    }
+    match picked {
         1 => {
             let dir = desktop_dir();
             let mut name = "Carpeta nueva".to_string();

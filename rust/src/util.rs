@@ -172,7 +172,12 @@ pub fn log(msg: &str) {
     use std::io::Write;
     let _ = std::fs::create_dir_all(data_dir());
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(data_dir().join("error-rust.log")) {
-        let _ = writeln!(f, "{}", msg);
+        let t = unsafe {
+            let mut st: windows_sys::Win32::Foundation::SYSTEMTIME = std::mem::zeroed();
+            windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut st);
+            format!("{:02}/{:02} {:02}:{:02}", st.wDay, st.wMonth, st.wHour, st.wMinute)
+        };
+        let _ = writeln!(f, "[{}] {}", t, msg);
     }
 }
 

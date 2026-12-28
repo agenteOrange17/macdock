@@ -357,6 +357,168 @@ fn trash(e: &Entry) {
     go(p, false);
 }
 
+// ---------- copiar / cortar / pegar (compatible con el Explorador) ----------
+
+/// pone archivos en el portapapeles como lo hace el Explorador (asi se pueden pegar alla tambien)
+fn to_clipboard(paths: &[PathBuf], cut: bool) {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT};
+    let Some(h) = with(|f| f.hwnd) else { return };
+    // DROPFILES (20 bytes) + rutas separadas por cero + un cero extra al final
+    let mut list: Vec<u16> = Vec::new();
+    for p in paths {
+        list.extend(p.to_string_lossy().encode_utf16());
+        list.push(0);
+    }
+    list.push(0);
+    unsafe {
+        if OpenClipboard(h) == 0 {
+            return;
+        }
+        EmptyClipboard();
+        let size = 20 + list.len() * 2;
+        let mem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, size);
+        if !mem.is_null() {
+            let p = GlobalLock(mem) as *mut u8;
+            if !p.is_null() {
+                *(p as *mut u32) = 20; // donde empiezan las rutas
+                *(p.add(16) as *mut u32) = 1; // rutas en Unicode
+                std::ptr::copy_nonoverlapping(list.as_ptr() as *const u8, p.add(20), list.len() * 2);
+                GlobalUnlock(mem);
+                if SetClipboardData(15 /* CF_HDROP */, mem as _).is_null() {
+                    GlobalFree(mem);
+                }
+            }
+        }
+        // copiar (5) o cortar (2)
+        let fmt = RegisterClipboardFormatW(util::wide("Preferred DropEffect").as_ptr());
+        let mem = GlobalAlloc(GMEM_MOVEABLE, 4);
+        if !mem.is_null() {
+            let p = GlobalLock(mem) as *mut u32;
+            if !p.is_null() {
+                *p = if cut { 2 } else { 5 };
+                GlobalUnlock(mem);
+                if SetClipboardData(fmt, mem as _).is_null() {
+                    GlobalFree(mem);
+                }
+            }
+        }
+        CloseClipboard();
+    }
+}
+
+/// (archivos del portapapeles, si estaban cortados)
+fn from_clipboard() -> Option<(Vec<PathBuf>, bool)> {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    use windows_sys::Win32::UI::Shell::{DragQueryFileW, HDROP};
+    let h = with(|f| f.hwnd)?;
+    unsafe {
+        if IsClipboardFormatAvailable(15) == 0 || OpenClipboard(h) == 0 {
+            return None;
+        }
+        let mut files = Vec::new();
+        let hd = GetClipboardData(15) as HDROP;
+        if !hd.is_null() {
+            let n = DragQueryFileW(hd, 0xFFFF_FFFF, std::ptr::null_mut(), 0);
+            for i in 0..n {
+                let len = DragQueryFileW(hd, i, std::ptr::null_mut(), 0) as usize;
+                let mut buf = vec![0u16; len + 1];
+                DragQueryFileW(hd, i, buf.as_mut_ptr(), buf.len() as u32);
+                files.push(PathBuf::from(String::from_utf16_lossy(&buf[..len])));
+            }
+        }
+        let mut cut = false;
+        let fmt = RegisterClipboardFormatW(util::wide("Preferred DropEffect").as_ptr());
+        let mem = GetClipboardData(fmt);
+        if !mem.is_null() {
+            let p = GlobalLock(mem as _) as *const u32;
+            if !p.is_null() {
+                cut = *p & 2 != 0;
+                GlobalUnlock(mem as _);
+            }
+        }
+        CloseClipboard();
+        if files.is_empty() { None } else { Some((files, cut)) }
+    }
+}
+
+fn can_paste() -> bool {
+    unsafe { windows_sys::Win32::System::DataExchange::IsClipboardFormatAvailable(15) != 0 }
+}
+
+/// copia o mueve con el motor del Explorador (ventana de progreso, se puede deshacer con Ctrl+Z en el Explorador)
+fn file_op(func: u32, from: &[PathBuf], to: &Path, rename_on_collision: bool) -> bool {
+    use windows_sys::Win32::UI::Shell::{FOF_NOCONFIRMMKDIR, FOF_RENAMEONCOLLISION};
+    let Some(h) = with(|f| f.hwnd) else { return false };
+    let mut src: Vec<u16> = Vec::new();
+    for p in from {
+        src.extend(p.to_string_lossy().encode_utf16());
+        src.push(0);
+    }
+    src.push(0);
+    let mut dst: Vec<u16> = to.to_string_lossy().encode_utf16().collect();
+    dst.push(0);
+    dst.push(0);
+    unsafe {
+        let mut op: SHFILEOPSTRUCTW = std::mem::zeroed();
+        op.hwnd = h;
+        op.wFunc = func;
+        op.pFrom = src.as_ptr();
+        op.pTo = dst.as_ptr();
+        let mut flags = FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR;
+        if rename_on_collision {
+            flags |= FOF_RENAMEONCOLLISION;
+        }
+        op.fFlags = flags as u16;
+        SHFileOperationW(&mut op) == 0 && op.fAnyOperationsAborted == 0
+    }
+}
+
+fn paste() {
+    use windows_sys::Win32::UI::Shell::{FO_COPY, FO_MOVE};
+    let Some(dir) = with(|f| f.path.clone()) else { return };
+    let Some((files, cut)) = from_clipboard() else { return };
+    if cut {
+        // pegar lo cortado en la misma carpeta no hace nada
+        let files: Vec<PathBuf> = files.into_iter().filter(|p| p.parent() != Some(dir.as_path())).collect();
+        if !files.is_empty() && file_op(FO_MOVE, &files, &dir, false) {
+            unsafe {
+                use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard};
+                if let Some(h) = with(|f| f.hwnd) {
+                    if OpenClipboard(h) != 0 {
+                        EmptyClipboard();
+                        CloseClipboard();
+                    }
+                }
+            }
+        }
+    } else {
+        // copiar en la misma carpeta: Windows le pone "- copia" al nombre
+        let same = files.iter().any(|p| p.parent() == Some(dir.as_path()));
+        file_op(FO_COPY, &files, &dir, same);
+    }
+    go(dir, false);
+}
+
+/// ventana de Propiedades de Windows
+fn properties(p: &Path) {
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW};
+    let verb = util::wide("properties");
+    let file = util::wide(&p.to_string_lossy());
+    unsafe {
+        let mut sei: SHELLEXECUTEINFOW = std::mem::zeroed();
+        sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        sei.fMask = 0x0000_000C; // SEE_MASK_INVOKEIDLIST
+        sei.hwnd = with(|f| f.hwnd).unwrap_or(std::ptr::null_mut());
+        sei.lpVerb = verb.as_ptr();
+        sei.lpFile = file.as_ptr();
+        sei.nShow = SW_SHOWNORMAL;
+        ShellExecuteExW(&mut sei);
+    }
+}
+
 fn new_folder() {
     let Some(dir) = with(|f| f.path.clone()) else { return };
     let mut name = "Carpeta nueva".to_string();
@@ -752,17 +914,25 @@ fn context_menu(item: Option<usize>) {
         draw();
         let items = [
             Item(1, "Abrir"),
+            Item(7, "Abrir con…"),
             Item(2, "Vista rápida (Espacio)"),
             Sep,
+            Item(8, "Copiar (Ctrl+C)"),
+            Item(9, "Cortar (Ctrl+X)"),
             Item(3, "Cambiar nombre (F2)"),
             Item(4, "Copiar la ruta"),
             Item(5, "Mostrar en el Explorador"),
+            Item(15, "Propiedades"),
             Sep,
             Item(6, "Mover a la papelera…"),
         ];
         let Some(e) = selected() else { return };
         match ui::popup(h, &items, x, y, true) {
             1 => open_entry(&e),
+            7 => ui::run("rundll32.exe", &format!("shell32.dll,OpenAs_RunDLL {}", e.path.to_string_lossy())),
+            8 => to_clipboard(&[e.path.clone()], false),
+            9 => to_clipboard(&[e.path.clone()], true),
+            15 => properties(&e.path),
             2 => toggle_quicklook(),
             3 => start_rename(),
             4 => input::set_clipboard_text(h, &e.path.to_string_lossy()),
@@ -772,9 +942,12 @@ fn context_menu(item: Option<usize>) {
         }
     } else {
         let view = with(|f| f.view).unwrap_or(View::Icons);
+        let paste_ok = can_paste();
         let items = [
             Item(10, "Nueva carpeta"),
+            if paste_ok { Item(16, "Pegar (Ctrl+V)") } else { Disabled("Pegar (Ctrl+V)") },
             Item(11, "Abrir esta carpeta en el Explorador"),
+            Item(17, "Propiedades de la carpeta"),
             Sep,
             Checked(12, "Ver como iconos", view == View::Icons),
             Checked(13, "Ver como lista", view == View::List),
@@ -782,6 +955,11 @@ fn context_menu(item: Option<usize>) {
         ];
         match ui::popup(h, &items, x, y, true) {
             10 => new_folder(),
+            16 => paste(),
+            17 => {
+                let p = with(|f| f.path.clone()).unwrap_or_default();
+                properties(&p);
+            }
             11 => {
                 let p = with(|f| f.path.clone()).unwrap_or_default();
                 ui::run("explorer.exe", &format!("\"{}\"", p.to_string_lossy()));
@@ -1042,6 +1220,17 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
                     with(|f| f.searching = true);
                     draw();
                 }
+                0x43 if ctrl && !renaming && !searching => {
+                    if let Some(e) = selected() {
+                        to_clipboard(&[e.path.clone()], false);
+                    }
+                }
+                0x58 if ctrl && !renaming && !searching => {
+                    if let Some(e) = selected() {
+                        to_clipboard(&[e.path.clone()], true);
+                    }
+                }
+                0x56 if ctrl && !renaming && !searching => paste(),
                 _ => return DefWindowProcW(hwnd, msg, wp, lp),
             }
             0

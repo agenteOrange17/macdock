@@ -149,6 +149,7 @@ pub fn confirm(owner: HWND, text: &str) -> bool {
 
 // ---------- menus ----------
 
+#[derive(Clone, Copy)]
 pub enum MenuItem<'a> {
     Item(usize, &'a str),
     Checked(usize, &'a str, bool),

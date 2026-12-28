@@ -217,14 +217,23 @@ fn draw() {
             }
             let name_w = cw - 44.0 * d - seg_w * 3.0 - 10.0 * d;
             let name = text::ellipsize(Face::Semibold, &row.name, 13.0 * d, name_w);
-            text::draw_mid(pm, Face::Semibold, &name, x0 + 38.0 * d, ry, row_h, 13.0 * d, th.fg);
+            if crate::gamemode::CANT_CLOSE.contains(&row.file.as_str()) {
+                text::draw(pm, Face::Semibold, &name, x0 + 38.0 * d, ry + 20.0 * d, 13.0 * d, th.fg);
+                text::draw(pm, Face::Regular, "Lo usan otras apps (WhatsApp...): solo se frena", x0 + 38.0 * d, ry + 36.0 * d, 10.5 * d, th.dim);
+            } else {
+                text::draw_mid(pm, Face::Semibold, &name, x0 + 38.0 * d, ry, row_h, 13.0 * d, th.fg);
+            }
             let sx = x0 + cw - seg_w * 3.0;
             if row.locked {
                 let t = "Siempre normal";
                 let tw = text::measure(Face::Regular, t, 12.0 * d);
                 text::draw_mid(pm, Face::Regular, t, x0 + cw - tw - 8.0 * d, ry, row_h, 12.0 * d, th.dim);
             } else {
-                let cur = s.choices.get(&row.file).copied().unwrap_or(Choice::Calm);
+                let no_close = crate::gamemode::CANT_CLOSE.contains(&row.file.as_str());
+                let mut cur = s.choices.get(&row.file).copied().unwrap_or(Choice::Calm);
+                if no_close && cur == Choice::Close {
+                    cur = Choice::Calm;
+                }
                 let seg = (sx, ry + 9.0 * d, seg_w * 3.0, 28.0 * d);
                 render::fill_rounded(pm, seg, 8.0 * d, if light { [0, 0, 0, 16] } else { [255, 255, 255, 20] });
                 for (k, (label, c)) in OPTS.iter().enumerate() {
@@ -239,9 +248,12 @@ fn draw() {
                         render::fill_rounded(pm, (r.0 + 2.0 * d, r.1 + 2.0 * d, r.2 - 4.0 * d, r.3 - 4.0 * d), 6.0 * d, col);
                     }
                     let lw = text::measure(Face::Regular, label, 12.0 * d);
-                    let fg = if sel { [255, 255, 255, 255] } else { th.fg };
+                    let blocked = no_close && *c == Choice::Close;
+                    let fg = if sel { [255, 255, 255, 255] } else if blocked { [th.dim[0], th.dim[1], th.dim[2], 90] } else { th.fg };
                     text::draw_mid(pm, Face::Regular, label, r.0 + (r.2 - lw) / 2.0, r.1, r.3, 12.0 * d, fg);
-                    hits.push((r, (i * 3 + k) as i32));
+                    if !blocked {
+                        hits.push((r, (i * 3 + k) as i32));
+                    }
                 }
             }
             render::fill_rect(pm, (x0, ry + row_h - 1.0, cw, 1.0), th.edge);
@@ -258,11 +270,16 @@ fn pick(idx: usize) {
     let (row, opt) = (idx / 3, idx % 3);
     with(|s| {
         if let Some(r) = s.rows.get(row) {
+            if OPTS[opt].1 == Choice::Close && crate::gamemode::CANT_CLOSE.contains(&r.file.as_str()) {
+                return; // es parte de otras apps: no se puede cerrar
+            }
             s.choices.insert(r.file.clone(), OPTS[opt].1);
             save(&s.choices);
         }
     });
     draw();
+    // si estas jugando ahorita, se aplica ya
+    crate::gamemode::apply_now();
 }
 
 unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
