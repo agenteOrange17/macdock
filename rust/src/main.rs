@@ -439,7 +439,7 @@ fn edge_check(hwnd: HWND) {
     if !at_bottom {
         return;
     }
-    if !util::setting("dock_sigue_mouse", false) {
+    if !util::setting("dock_sigue_mouse", true) {
         return; // el dock se queda en la pantalla principal
     }
     let fg = unsafe { GetForegroundWindow() };
@@ -574,7 +574,7 @@ fn dock_options(hwnd: HWND) {
         Checked(6, "Ocultar cuando una ventana lo tape", util::setting("ocultar_dock", true)),
         Checked(7, "Reservar espacio (las ventanas no lo tapan)", util::setting("reservar_espacio", false)),
         Checked(8, "Pila de Descargas", util::setting("pila_descargas", true)),
-        Checked(13, "Con dos pantallas: el dock pasa a la que tenga el mouse abajo", util::setting("dock_sigue_mouse", false)),
+        Checked(13, "Con dos pantallas: el dock pasa a la que tenga el mouse abajo", util::setting("dock_sigue_mouse", true)),
         Sep,
         Checked(9, "Esquinas activas (arriba-izq: ventanas, abajo-izq: escritorio)", util::setting("esquinas", false)),
         Checked(10, "Modo claro de día, oscuro de noche", util::setting("tema_auto", false)),
@@ -590,7 +590,7 @@ fn dock_options(hwnd: HWND) {
         7 => util::set_setting("reservar_espacio", !util::setting("reservar_espacio", false)),
         8 => util::set_setting("pila_descargas", !util::setting("pila_descargas", true)),
         13 => {
-            let on = !util::setting("dock_sigue_mouse", false);
+            let on = !util::setting("dock_sigue_mouse", true);
             util::set_setting("dock_sigue_mouse", on);
             if !on {
                 // de regreso a la pantalla principal
@@ -651,7 +651,7 @@ fn move_to_monitor(hwnd: HWND, mon: RECT) {
 /// revisar la orilla solo si hay mas de un monitor (con uno solo no hace falta gastar nada)
 fn setup_edge_timer(hwnd: HWND) {
     unsafe {
-        let follow = ui::monitors().len() > 1 && util::setting("dock_sigue_mouse", false);
+        let follow = ui::monitors().len() > 1 && util::setting("dock_sigue_mouse", true);
         if follow || util::setting("ocultar_dock", true) || util::setting("esquinas", false) {
             SetTimer(hwnd, TIMER_EDGE, 150, None);
         } else {
