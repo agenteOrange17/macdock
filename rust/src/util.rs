@@ -265,3 +265,31 @@ pub fn reg_set_binary(key: &str, name: &str, data: &[u8]) {
         RegCloseKey(hk);
     }
 }
+
+/// ajuste con numero (por ejemplo el tamaño de los iconos)
+pub fn setting_num(key: &str, default: i32) -> i32 {
+    let Ok(s) = std::fs::read_to_string(data_dir().join("rust-ajustes.txt")) else { return default };
+    for l in s.lines() {
+        if let Some((k, v)) = l.split_once('=') {
+            if k.trim() == key {
+                return v.trim().parse().unwrap_or(default);
+            }
+        }
+    }
+    default
+}
+
+pub fn set_setting_num(key: &str, value: i32) {
+    let path = data_dir().join("rust-ajustes.txt");
+    let s = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut lines: Vec<String> = s.lines().filter(|l| l.split_once('=').map(|(k, _)| k.trim() != key).unwrap_or(true)).map(String::from).collect();
+    lines.push(format!("{}={}", key, value));
+    let _ = std::fs::create_dir_all(data_dir());
+    let _ = std::fs::write(path, lines.join("\n") + "\n");
+}
+
+/// carpeta Descargas de verdad (aunque la hayas movido a otro disco)
+pub fn downloads_dir() -> String {
+    reg_get_string(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders", "{374DE290-123F-4565-9164-39C4925E467B}")
+        .unwrap_or_else(|| std::env::var("USERPROFILE").map(|u| format!(r"{}\Downloads", u)).unwrap_or_default())
+}

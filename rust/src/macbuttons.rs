@@ -819,3 +819,74 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: usize, lp: isiz
 pub fn shutdown() {
     set_enabled(false);
 }
+
+/// "Elegir apps con botones de Mac…": las apps abiertas, con palomita las que llevan botones
+pub fn choose_menu(owner: HWND, x: i32, y: i32) {
+    use ui::MenuItem::*;
+    // apps abiertas ahorita (una por programa)
+    let mut keys: Vec<(String, String)> = Vec::new();
+    let mut names = std::collections::HashMap::new();
+    for w in winlist::app_windows() {
+        let k = std::path::Path::new(&w.exe).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if k.is_empty() || keys.iter().any(|x| x.0 == k) {
+            continue;
+        }
+        keys.push((k, crate::sysinfo::app_name(&w.exe, &mut names)));
+    }
+    let rules = load_rules();
+    let mut labels: Vec<String> = Vec::new();
+    for (_, n) in &keys {
+        labels.push(n.clone());
+    }
+    let mut items = vec![
+        Checked(1, "Todas las apps (menos las que quites)", !rules.only_chosen),
+        Checked(2, "Solo las apps que elija", rules.only_chosen),
+        Checked(3, "Esquinas redondeadas y borde fino", rules.border),
+        Checked(4, "Menú para acomodar al dejar el mouse en el verde", rules.green_menu),
+        Sep,
+        Disabled("Apps abiertas"),
+    ];
+    for (i, (k, _)) in keys.iter().enumerate() {
+        let on = rules.apps.get(k).copied().unwrap_or(!rules.only_chosen);
+        items.push(Checked(10 + i, &labels[i], on));
+    }
+    let id = ui::popup(owner, &items, x, y, false);
+    if id == 0 {
+        return;
+    }
+    let mut r = rules;
+    match id {
+        1 => r.only_chosen = false,
+        2 => r.only_chosen = true,
+        3 => r.border = !r.border,
+        4 => r.green_menu = !r.green_menu,
+        i if i >= 10 && i - 10 < keys.len() => {
+            let k = keys[i - 10].0.clone();
+            let cur = r.apps.get(&k).copied().unwrap_or(!r.only_chosen);
+            r.apps.insert(k, !cur);
+        }
+        _ => return,
+    }
+    // se guarda en el mismo archivo del clasico (las lineas que no entiende se conservan)
+    let path = util::data_dir().join("botones-mac.txt");
+    let old = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut lines: Vec<String> = old
+        .lines()
+        .filter(|l| !(l.starts_with("modo=") || l.starts_with("borde=") || l.starts_with("menuverde=") || l.starts_with("app=")))
+        .map(String::from)
+        .collect();
+    lines.push(format!("modo={}", if r.only_chosen { "elegidas" } else { "todas" }));
+    lines.push(format!("borde={}", r.border as u8));
+    lines.push(format!("menuverde={}", r.green_menu as u8));
+    for (k, on) in &r.apps {
+        let name = keys.iter().find(|x| &x.0 == k).map(|x| x.1.clone()).unwrap_or_default();
+        lines.push(format!("app={}|{}|{}", k, *on as u8, name));
+    }
+    let _ = std::fs::create_dir_all(util::data_dir());
+    let _ = std::fs::write(&path, lines.join("\r\n") + "\r\n");
+    // aplicar: quitar todos y volver a ponerlos con las reglas nuevas
+    if is_enabled() {
+        set_enabled(false);
+        set_enabled(true);
+    }
+}

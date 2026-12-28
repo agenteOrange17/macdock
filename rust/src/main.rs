@@ -31,6 +31,7 @@ mod procs;
 mod render;
 mod shell;
 mod spotlight;
+mod stack;
 mod switcher;
 mod sysctl;
 mod sysinfo;
@@ -63,10 +64,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use crate::util::{data_dir, wide};
 
 // ---------- medidas (en pixeles "normales"; se multiplican por la escala de la pantalla) ----------
-const ICON: f32 = 48.0;
+
 const GAP: f32 = 8.0;
 const PAD: f32 = 9.0;
-const MAG: f32 = 1.65; // cuanto crece el icono bajo el mouse
+
 const DOT: f32 = 6.0;
 const LABEL_H: f32 = 34.0; // espacio arriba para el nombre de la app al pasar el mouse
 
@@ -76,6 +77,29 @@ const TIMER_TASKBAR: usize = 3;
 const TIMER_TRASH: usize = 4;
 const TIMER_EDGE: usize = 5;
 const TIMER_WATCH: usize = 6;
+const TIMER_SLIDE: usize = 7;
+
+thread_local! {
+    // tamaño de iconos y lupa (Opciones del dock)
+    static OPTS: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((48.0, 1.65)) };
+    // esquinas activas: cuantas revisiones lleva el mouse en una esquina (para no dispararla por accidente)
+    static CORNER: std::cell::Cell<(u8, u32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+#[allow(non_snake_case)]
+fn ICON() -> f32 {
+    OPTS.with(|o| o.get().0)
+}
+#[allow(non_snake_case)]
+fn MAG() -> f32 {
+    OPTS.with(|o| o.get().1)
+}
+
+fn load_opts() {
+    let size = match util::setting_num("tam_iconos", 48) { 40 => 40.0, 60 => 60.0, 72 => 72.0, _ => 48.0 };
+    let mag = if util::setting("lupa", true) { 1.65 } else { 1.0 };
+    OPTS.with(|o| o.set((size, mag)));
+}
 const WM_BANNER_CLEANED: u32 = WM_APP + 50;
 
 static DOCK_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -116,6 +140,7 @@ struct Item {
 enum Special {
     No,
     Launchpad,
+    Downloads,
     Trash,
 }
 
@@ -133,6 +158,8 @@ struct App {
     taskbar_created: u32,
     animating: bool,
     hover: Option<usize>,
+    slide: f32,        // 0 = se ve, 1 = escondido abajo
+    slide_target: f32,
     trash_full: bool,
     name_hook: HWINEVENTHOOK,
     names: HashMap<String, String>,
@@ -200,13 +227,14 @@ fn main() {
         if hwnd.is_null() {
             return;
         }
+        load_opts();
         let dpi = ui::dpi_of_monitor(&monitor_rect());
         let taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
         APP.with(|a| {
             *a.borrow_mut() = Some(App {
                 hwnd, items: Vec::new(), icon_cache: HashMap::new(), rects: Vec::new(), mouse: None, dpi,
                 light: util::light_theme(), hidden_full: false, surface: None, hooks: Vec::new(), taskbar_created, animating: false,
-                hover: None, trash_full: trash_full(), name_hook: std::ptr::null_mut(), names: HashMap::new(),
+                hover: None, slide: 0.0, slide_target: 0.0, trash_full: trash_full(), name_hook: std::ptr::null_mut(), names: HashMap::new(),
             })
         });
 
@@ -332,6 +360,12 @@ fn rebuild() {
                 items.push(Item { name, launch: w.exe.clone(), exe: w.exe.clone(), pin: Pin::None, icon: None, windows: vec![w.hwnd], scale: 1.0, target: 1.0, special: Special::No });
             }
         }
+        if util::setting("pila_descargas", true) {
+            items.push(Item {
+                name: "Descargas".into(), launch: "::downloads".into(), exe: String::new(), pin: Pin::None, icon: None,
+                windows: Vec::new(), scale: 1.0, target: 1.0, special: Special::Downloads,
+            });
+        }
         items.push(Item {
             name: "Papelera".into(), launch: "::trash".into(), exe: String::new(), pin: Pin::None, icon: None,
             windows: Vec::new(), scale: 1.0, target: 1.0, special: Special::Trash,
@@ -349,6 +383,7 @@ fn rebuild() {
             let cache = a.icon_cache.entry(it.launch.clone()).or_insert_with(|| match special {
                 Special::Launchpad => Some(launchpad_icon()),
                 Special::Trash => shell::image(shell::RECYCLE_BIN, 256),
+                Special::Downloads => shell::image(&util::downloads_dir(), 256),
                 Special::No => shell::image(&launch, 256).or_else(|| icons::load(&launch)).map(icons::trim),
             });
             it.icon = cache.clone();
@@ -388,6 +423,8 @@ fn same_rect(a: &RECT, b: &RECT) -> bool {
 
 /// con varios monitores: llevar el mouse hasta abajo en otro monitor pasa el dock alla (como en Mac)
 fn edge_check(hwnd: HWND) {
+    autohide_check(hwnd);
+    corners_check();
     let (x, y) = ui::cursor();
     let mon = ui::monitor_at(x, y).rcMonitor;
     let cur = monitor_rect();
@@ -406,6 +443,163 @@ fn edge_check(hwnd: HWND) {
     move_to_monitor(hwnd, mon);
 }
 
+/// "Ocultar cuando una ventana lo tape": se baja si la ventana activa lo cubre, y sube al llevar el mouse abajo
+fn autohide_check(hwnd: HWND) {
+    if !util::setting("ocultar_dock", false) {
+        if with_app(|a| a.slide_target != 0.0).unwrap_or(false) {
+            set_slide(hwnd, 0.0);
+        }
+        return;
+    }
+    let m = monitor_rect();
+    let (cx, cy) = ui::cursor();
+    let Some((dpi, shown)) = with_app(|a| (a.dpi, a.slide_target == 0.0)) else { return };
+    let on_mon = cx >= m.left && cx < m.right && cy >= m.top && cy < m.bottom;
+    let zone = if shown { window_height(dpi) as i32 } else { 2 };
+    let near = on_mon && cy >= m.bottom - zone;
+    let covered = unsafe {
+        let fg = GetForegroundWindow();
+        let mut r: RECT = std::mem::zeroed();
+        !fg.is_null()
+            && util::window_pid(fg) != util::my_pid()
+            && IsIconic(fg) == 0
+            && winlist::is_app_window(fg)
+            && GetWindowRect(fg, &mut r) != 0
+            && r.bottom > m.bottom - dock_height(dpi) as i32
+            && r.left < m.right
+            && r.right > m.left
+    };
+    let target = if covered && !near { 1.0 } else { 0.0 };
+    set_slide(hwnd, target);
+}
+
+fn set_slide(hwnd: HWND, target: f32) {
+    let start = with_app(|a| {
+        if a.slide_target == target {
+            return false;
+        }
+        a.slide_target = target;
+        true
+    })
+    .unwrap_or(false);
+    if start {
+        unsafe {
+            if target == 0.0 {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+            SetTimer(hwnd, TIMER_SLIDE, 15, None);
+        }
+    }
+}
+
+fn slide_step(hwnd: HWND) {
+    let (done, hidden) = with_app(|a| {
+        let d = a.slide_target - a.slide;
+        if d.abs() < 0.02 {
+            a.slide = a.slide_target;
+        } else {
+            a.slide += d * 0.35;
+        }
+        (a.slide == a.slide_target, a.slide >= 1.0)
+    })
+    .unwrap_or((true, false));
+    draw();
+    if done {
+        unsafe {
+            KillTimer(hwnd, TIMER_SLIDE);
+            if hidden {
+                ShowWindow(hwnd, SW_HIDE); // del todo fuera (por si hay otro monitor abajo)
+            }
+        }
+    }
+}
+
+/// esquinas activas: arriba a la izquierda = ver todas las ventanas; abajo a la izquierda = escritorio
+fn corners_check() {
+    if !util::setting("esquinas", false) {
+        return;
+    }
+    let (x, y) = ui::cursor();
+    let m = ui::monitor_at(x, y).rcMonitor;
+    let corner = if x <= m.left + 1 && y <= m.top + 1 { 1 } else if x <= m.left + 1 && y >= m.bottom - 2 { 2 } else { 0 };
+    let (last, count) = CORNER.with(|c| c.get());
+    if corner == 0 {
+        CORNER.with(|c| c.set((0, 0)));
+        return;
+    }
+    let count = if corner == last { count + 1 } else { 1 };
+    CORNER.with(|c| c.set((corner, count)));
+    // unos 300 ms quieto en la esquina, y solo una vez hasta que salgas
+    if count == 2 {
+        match corner {
+            1 => ui::press(&[ui::VK_LWIN, 0x09]),
+            _ => ui::press(&[ui::VK_LWIN, b'D']),
+        }
+    }
+}
+
+/// "Modo claro de dia, oscuro de noche" (lo llama la barra de arriba cada minuto)
+pub fn auto_theme_tick() {
+    if !util::setting("tema_auto", false) {
+        return;
+    }
+    let t = unsafe {
+        let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = std::mem::zeroed();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
+        t.wHour as u32 * 60 + t.wMinute as u32
+    };
+    let want_light = (7 * 60..18 * 60 + 30).contains(&t);
+    if want_light != util::light_theme() {
+        std::thread::spawn(move || util::set_light_theme(want_light));
+    }
+}
+
+fn dock_options(hwnd: HWND) {
+    use ui::MenuItem::*;
+    let size = util::setting_num("tam_iconos", 48);
+    let items = [
+        Disabled("Tamaño de los iconos"),
+        Checked(1, "Chicos", size == 40),
+        Checked(2, "Medianos", size == 48),
+        Checked(3, "Grandes", size == 60),
+        Checked(4, "Muy grandes", size == 72),
+        Sep,
+        Checked(5, "Efecto lupa", util::setting("lupa", true)),
+        Checked(6, "Ocultar cuando una ventana lo tape", util::setting("ocultar_dock", false)),
+        Checked(7, "Reservar espacio (las ventanas no lo tapan)", util::setting("reservar_espacio", true)),
+        Checked(8, "Pila de Descargas", util::setting("pila_descargas", true)),
+        Sep,
+        Checked(9, "Esquinas activas (arriba-izq: ventanas, abajo-izq: escritorio)", util::setting("esquinas", false)),
+        Checked(10, "Modo claro de día, oscuro de noche", util::setting("tema_auto", false)),
+    ];
+    let (x, y) = ui::cursor();
+    let id = ui::popup(hwnd, &items, x, y, false);
+    match id {
+        1..=4 => util::set_setting_num("tam_iconos", [40, 48, 60, 72][id - 1]),
+        5 => util::set_setting("lupa", !util::setting("lupa", true)),
+        6 => util::set_setting("ocultar_dock", !util::setting("ocultar_dock", false)),
+        7 => util::set_setting("reservar_espacio", !util::setting("reservar_espacio", true)),
+        8 => util::set_setting("pila_descargas", !util::setting("pila_descargas", true)),
+        9 => util::set_setting("esquinas", !util::setting("esquinas", false)),
+        10 => {
+            util::set_setting("tema_auto", !util::setting("tema_auto", false));
+            auto_theme_tick();
+        }
+        _ => return,
+    }
+    // aplicar
+    load_opts();
+    with_app(|a| {
+        a.icon_cache.clear();
+        a.surface = None;
+    });
+    unsafe { register_appbar(hwnd) };
+    setup_edge_timer(hwnd);
+    autohide_check(hwnd);
+    rebuild();
+    draw();
+}
+
 fn move_to_monitor(hwnd: HWND, mon: RECT) {
     CUR_MON.with(|c| c.set(mon));
     with_app(|a| {
@@ -421,7 +615,7 @@ fn move_to_monitor(hwnd: HWND, mon: RECT) {
 /// revisar la orilla solo si hay mas de un monitor (con uno solo no hace falta gastar nada)
 fn setup_edge_timer(hwnd: HWND) {
     unsafe {
-        if ui::monitors().len() > 1 {
+        if ui::monitors().len() > 1 || util::setting("ocultar_dock", false) || util::setting("esquinas", false) {
             SetTimer(hwnd, TIMER_EDGE, 150, None);
         } else {
             KillTimer(hwnd, TIMER_EDGE);
@@ -430,23 +624,23 @@ fn setup_edge_timer(hwnd: HWND) {
 }
 
 fn dock_height(dpi: f32) -> f32 {
-    (ICON + PAD * 2.0 + DOT) * dpi
+    (ICON() + PAD * 2.0 + DOT) * dpi
 }
 
 fn window_height(dpi: f32) -> f32 {
-    (ICON * MAG + PAD * 2.0 + DOT + 6.0 + LABEL_H) * dpi
+    (ICON() * MAG() + PAD * 2.0 + DOT + 6.0 + LABEL_H) * dpi
 }
 
 fn draw() {
     with_app(|a| {
         let m = monitor_rect();
         let (w, h) = ((m.right - m.left) as u32, window_height(a.dpi).ceil() as u32);
-        let y = m.bottom - h as i32;
+        let y = m.bottom - h as i32 + (a.slide * h as f32) as i32; // escondido: se va hacia abajo
         let s = a.dpi;
         // lugares de los iconos, con su tamaño actual (la lupa los agranda)
         let n = a.items.len();
         let sep_at = a.items.iter().position(|i| matches!(i.pin, Pin::None));
-        let sizes: Vec<f32> = a.items.iter().map(|i| ICON * s * i.scale).collect();
+        let sizes: Vec<f32> = a.items.iter().map(|i| ICON() * s * i.scale).collect();
         let sep_w = if sep_at.is_some() && sep_at != Some(0) { GAP * s * 2.0 } else { 0.0 };
         let total: f32 = sizes.iter().sum::<f32>() + GAP * s * (n.saturating_sub(1)) as f32 + sep_w;
         let mut x = w as f32 / 2.0 - total / 2.0;
@@ -507,18 +701,18 @@ fn update_targets() {
         };
         let m = monitor_rect();
         let h = window_height(s);
-        let in_zone = my > h - dock_height(s) - ICON * s * (MAG - 1.0);
+        let in_zone = my > h - dock_height(s) - ICON() * s * (MAG() - 1.0);
         // centros sin lupa (asi la lupa no "persigue" al mouse)
         let n = a.items.len() as f32;
         let sep_at = a.items.iter().position(|i| matches!(i.pin, Pin::None)).filter(|&i| i > 0);
         let sep_w = if sep_at.is_some() { GAP * s * 2.0 } else { 0.0 };
-        let total = ICON * s * n + GAP * s * (n - 1.0).max(0.0) + sep_w;
+        let total = ICON() * s * n + GAP * s * (n - 1.0).max(0.0) + sep_w;
         let start = (m.right - m.left) as f32 / 2.0 - total / 2.0;
         for (i, it) in a.items.iter_mut().enumerate() {
             let extra = if sep_at.map(|p| i >= p).unwrap_or(false) { sep_w } else { 0.0 };
-            let c = start + extra + (ICON * s + GAP * s) * i as f32 + ICON * s / 2.0;
-            let d = (mx - c).abs() / (ICON * s);
-            it.target = if in_zone { 1.0 + (MAG - 1.0) * (-(d * d) / (2.0 * 1.15 * 1.15)).exp() } else { 1.0 };
+            let c = start + extra + (ICON() * s + GAP * s) * i as f32 + ICON() * s / 2.0;
+            let d = (mx - c).abs() / (ICON() * s);
+            it.target = if in_zone { 1.0 + (MAG() - 1.0) * (-(d * d) / (2.0 * 1.15 * 1.15)).exp() } else { 1.0 };
         }
     });
 }
@@ -562,6 +756,19 @@ fn activate(i: usize) {
     match special {
         Special::Launchpad => return launchpad::toggle(),
         Special::Trash => return ui::open("shell:RecycleBinFolder"),
+        Special::Downloads => {
+            // la pila sale justo arriba de su icono
+            let pos = with_app(|a| {
+                let r = a.rects.get(i)?;
+                let m = monitor_rect();
+                Some((m.left + (r.0 + r.2 / 2.0) as i32, m.bottom - dock_height(a.dpi) as i32))
+            })
+            .flatten();
+            if let Some((x, y)) = pos {
+                stack::toggle(x, y);
+            }
+            return;
+        }
         Special::No => {}
     }
     unsafe {
@@ -667,6 +874,9 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
     const CLOCK: usize = 30;
     const WIDGETS: usize = 31;
     const WALLPAPER: usize = 32;
+    const NEW_WIN: usize = 33;
+    const OPTIONS: usize = 34;
+    const MAC_APPS: usize = 35;
     let info = item.and_then(|i| {
         with_app(|a| a.items.get(i).map(|it| (it.name.clone(), it.windows.clone(), it.pin.clone(), it.special))).flatten()
     });
@@ -681,10 +891,15 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
                 items.push(Item(EMPTY_TRASH, "Vaciar papelera…"));
             }
             Special::Launchpad => items.push(Item(PAD, "Abrir Launchpad")),
+            Special::Downloads => {
+                items.push(Item(OPEN, "Ver descargas"));
+                items.push(Item(NEW_WIN, "Abrir en el Explorador"));
+            }
             Special::No => {
                 if !wins.is_empty() {
-                    items.push(Item(MINIMIZE, "Minimizar"));
-                    items.push(Item(CLOSE, "Cerrar"));
+                    items.push(Item(NEW_WIN, "Nueva ventana"));
+                    items.push(Item(MINIMIZE, if wins.len() > 1 { "Minimizar todas" } else { "Minimizar" }));
+                    items.push(Item(CLOSE, if wins.len() > 1 { "Cerrar todas las ventanas" } else { "Cerrar" }));
                 } else {
                     items.push(Item(OPEN, "Abrir"));
                 }
@@ -706,7 +921,9 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
     items.push(Item(WIDGETS, "Widgets del escritorio…"));
     items.push(Item(WALLPAPER, "Fondo de pantalla…"));
     items.push(Sep);
+    items.push(Item(OPTIONS, "Opciones del dock…"));
     items.push(Checked(MACBTN, "Botones de Mac en las ventanas", macbuttons::is_enabled()));
+    items.push(Item(MAC_APPS, "Elegir apps con botones de Mac…"));
     items.push(Checked(GAME, "Modo juego: el juego primero (y alto rendimiento con cargador)", util::setting("modo_juego", true)));
     items.push(Sep);
     items.push(Checked(AUTO, "Abrir al iniciar Windows (en lugar del clásico)", auto));
@@ -739,6 +956,20 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
             PAD => launchpad::toggle(),
             AUTO => set_autostart(!auto),
             ACTIVITY => activity::open(),
+            OPTIONS => dock_options(hwnd),
+            MAC_APPS => {
+                let (x, y) = ui::cursor();
+                macbuttons::choose_menu(hwnd, x, y);
+            }
+            NEW_WIN => {
+                let target = item.and_then(|i| with_app(|a| a.items.get(i).map(|it| (it.special, it.exe.clone(), it.launch.clone()))).flatten());
+                match target {
+                    Some((Special::Downloads, _, _)) => ui::run("explorer.exe", &format!("\"{}\"", util::downloads_dir())),
+                    // otra ventana de la misma app (casi todas abren una nueva si la vuelves a abrir)
+                    Some((_, exe, launch)) => ui::open(if exe.is_empty() { &launch } else { &exe }),
+                    None => {}
+                }
+            }
             OPTIMIZE => optimize::open(),
             FOCUS => focus::open(),
             CLOCK => clockapp::open(),
@@ -849,7 +1080,10 @@ unsafe fn register_appbar(hwnd: HWND) {
     let dpi = with_app(|a| a.dpi).unwrap_or(1.0);
     let m = monitor_rect();
     abd.uEdge = ABE_BOTTOM;
-    abd.rc = RECT { left: m.left, right: m.right, top: m.bottom - dock_height(dpi) as i32 - (4.0 * dpi) as i32, bottom: m.bottom };
+    // "Reservar espacio" apagado o dock que se esconde: no aparta nada (las ventanas usan toda la pantalla)
+    let reserve = util::setting("reservar_espacio", true) && !util::setting("ocultar_dock", false);
+    let hh = if reserve { dock_height(dpi) as i32 + (4.0 * dpi) as i32 } else { 0 };
+    abd.rc = RECT { left: m.left, right: m.right, top: m.bottom - hh, bottom: m.bottom };
     SHAppBarMessage(ABM_QUERYPOS, &mut abd);
     SHAppBarMessage(ABM_SETPOS, &mut abd);
 }
@@ -974,6 +1208,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 TIMER_TASKBAR => taskbar::keep_hidden(),
                 TIMER_EDGE => edge_check(hwnd),
+                TIMER_SLIDE => slide_step(hwnd),
                 TIMER_WATCH => {
                     let paused = with_app(|a| a.hidden_full).unwrap_or(false);
                     optimize::watchdog_tick(paused);

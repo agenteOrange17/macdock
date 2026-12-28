@@ -170,6 +170,7 @@ Va por partes:
 4. **Ya está:** Centro de Control (Wi-Fi, Bluetooth, No molestar, modo oscuro, brillo, volumen y música), Centro de Notificaciones (fecha, calendario, música y batería), Monitor de Actividad y modo juego (el juego primero y alto rendimiento con cargador).
 5. **Ya está:** Optimizar (apps al iniciar, temporales, disco, memoria; avisos de apps pesadas y limpieza semanal), Concentración (Pomodoro con tareas, No molestar y el tiempo en la barra) y Reloj (mundial, alarmas, cronómetro y temporizador). Usan los mismos archivos que el clásico.
 6. **Ya está:** widgets del escritorio (Reloj, Calendario, Batería, Sistema, Notas, Concentración y Música; mismas posiciones que el clásico) y fondos (elegir imagen o que cambie con la hora del día, con tus imágenes del clásico).
+7. **Ya está:** Opciones del dock (tamaño de iconos, lupa, esconderse cuando una ventana lo tapa, reservar espacio), pila de Descargas, esquinas activas, modo claro de día y oscuro de noche, "Nueva ventana" y "Cerrar todas", y elegir qué apps llevan botones de Mac.
 
 Usa las mismas apps ancladas que el clásico, así que al cambiar no tienes que acomodar nada otra vez.
 
