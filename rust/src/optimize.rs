@@ -164,6 +164,7 @@ enum Hit {
     Restart,
     HogAlerts,
     WeeklyClean,
+    Services,
 }
 
 struct Op {
@@ -283,6 +284,8 @@ fn draw() {
         hits.push((close_r, Hit::Close));
         let rb = macwin::button(pm, m + pw - 150.0 * d, m + 12.0 * d, "Revisar otra vez", d, false, light);
         hits.push((rb, Hit::Recheck));
+        let sb = macwin::button(pm, m + pw - 300.0 * d, m + 12.0 * d, "Servicios de Windows…", d, true, light);
+        hits.push((sb, Hit::Services));
 
         let x0 = m + 16.0 * d;
         let cw = pw - 32.0 * d;
@@ -378,6 +381,7 @@ fn click(hit: Hit) {
     match hit {
         Hit::Close => close(),
         Hit::Recheck => recheck(),
+        Hit::Services => crate::services::open(),
         Hit::Startup(i) => {
             let app = with(|o| o.apps.get(i).cloned()).flatten();
             if let Some(a) = app {

@@ -174,6 +174,7 @@ Va por partes:
 8. **Ya está:** apps en segundo plano (bandeja) en la barra de arriba, de un solo color como en Mac, y App Nap: con batería, las apps que no usas van en modo eficiencia (nunca la que usas, las que suenan ni juegos).
 9. **Ya está:** Finder (barra lateral, iconos con miniaturas o lista, buscador, nueva carpeta, cambiar nombre, papelera) con Vista rápida (Espacio).
 10. **Ya está:** menú de Mac al dar clic derecho en el escritorio (cuando los iconos están ocultos) y opción para ocultar los iconos del escritorio.
+11. **Ya está:** Servicios de Windows (en Optimizar): lista revisada de servicios que se pueden apagar sin romper nada, explicados en simple; se guarda cómo estaba cada uno y se puede regresar todo.
 
 Usa las mismas apps ancladas que el clásico, así que al cambiar no tienes que acomodar nada otra vez.
 

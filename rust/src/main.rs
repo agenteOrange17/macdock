@@ -32,6 +32,7 @@ mod notifcenter;
 mod optimize;
 mod procs;
 mod render;
+mod services;
 mod shell;
 mod spotlight;
 mod stack;
@@ -388,11 +389,14 @@ fn rebuild() {
             }
             let special = it.special;
             let launch = it.launch.clone();
+            // iconos al tamaño que de verdad se ven (con lupa incluida): menos memoria que tenerlos todos enormes
+            let need = ICON() * MAG() * a.dpi;
+            let px = if need <= 96.0 { 128 } else { 256 };
             let cache = a.icon_cache.entry(it.launch.clone()).or_insert_with(|| match special {
                 Special::Launchpad => Some(launchpad_icon()),
-                Special::Trash => shell::image(shell::RECYCLE_BIN, 256),
-                Special::Downloads => shell::image(&util::downloads_dir(), 256),
-                Special::No => shell::image(&launch, 256).or_else(|| icons::load(&launch)).map(icons::trim),
+                Special::Trash => shell::image(shell::RECYCLE_BIN, px),
+                Special::Downloads => shell::image(&util::downloads_dir(), px),
+                Special::No => shell::image(&launch, px).or_else(|| icons::load(&launch)).map(icons::trim),
             });
             it.icon = cache.clone();
         }

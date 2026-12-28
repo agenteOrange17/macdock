@@ -68,6 +68,7 @@ const PLACES: &[(&str, &str, &str, char)] = &[
     ("Administrador de tareas", "administrador tareas procesos", "taskmgr.exe", '\u{E9D9}'),
     ("Monitor de Actividad", "monitor actividad memoria procesador cpu ram", "::activity", '\u{E9D9}'),
     ("Optimizar la compu", "optimizar limpiar lenta rapida temporales inicio", "::optimize", '\u{E945}'),
+    ("Servicios de Windows", "servicios apagar desactivar telemetria xbox optimizar", "::services", '\u{E912}'),
     ("Concentración", "concentracion pomodoro enfoque estudiar tareas", "::focus", '\u{E916}'),
     ("Reloj", "reloj alarma alarmas cronometro temporizador mundial hora", "::clock", '\u{E917}'),
 ];
@@ -218,6 +219,7 @@ fn run(i: usize) {
         Action::Open(t) if t == "::activity" => crate::activity::open(),
         Action::Open(t) if t == "::finder" => crate::finder::open(None),
         Action::Open(t) if t == "::optimize" => crate::optimize::open(),
+        Action::Open(t) if t == "::services" => crate::services::open(),
         Action::Open(t) if t == "::focus" => crate::focus::open(),
         Action::Open(t) if t == "::clock" => crate::clockapp::open(),
         Action::Open(t) => ui::open(&t),

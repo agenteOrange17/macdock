@@ -17,6 +17,12 @@ use crate::{shell, util};
 
 const ROOT: &str = r"Control Panel\NotifyIconSettings";
 
+type Prepared = (Option<(Pixmap, Pixmap)>, Option<Pixmap>);
+
+thread_local! {
+    static ICONS: std::cell::RefCell<HashMap<String, Prepared>> = std::cell::RefCell::new(HashMap::new());
+}
+
 pub struct TrayApp {
     pub name: String,
     pub exe: String,
@@ -100,7 +106,7 @@ fn resolve(p: &str) -> String {
 }
 
 /// icono con fondo transparente = se dibuja de un solo color (como en Mac); si es un cuadro lleno, a color
-fn prepare(px: Pixmap) -> (Option<(Pixmap, Pixmap)>, Option<Pixmap>) {
+fn prepare(px: Pixmap) -> Prepared {
     let data = px.data();
     let total = (px.width() * px.height()) as usize;
     let opaque = data.chunks(4).filter(|p| p[3] > 200).count();
@@ -168,12 +174,19 @@ pub fn read() -> Option<Vec<TrayApp>> {
             let n = crate::sysinfo::app_name(&exe, &mut names);
             if n.chars().count() > 24 && !tip.is_empty() && tip.chars().count() <= 24 { tip.clone() } else { n }
         });
-        // Windows guarda una imagen PNG de cada icono
-        let px = util::reg_get_binary(false, &key, "IconSnapshot").and_then(|b| Pixmap::decode_png(&b).ok()).or_else(|| shell::image(&exe, 32));
-        let (mono, color) = match px {
-            Some(p) => prepare(p),
-            None => (None, None),
-        };
+        // Windows guarda una imagen PNG de cada icono; se prepara una sola vez y se guarda
+        let (mono, color) = ICONS.with(|c| {
+            let mut c = c.borrow_mut();
+            c.entry(sub.clone())
+                .or_insert_with(|| {
+                    let px = util::reg_get_binary(false, &key, "IconSnapshot").and_then(|b| Pixmap::decode_png(&b).ok()).or_else(|| shell::image(&exe, 32));
+                    match px {
+                        Some(p) => prepare(p),
+                        None => (None, None),
+                    }
+                })
+                .clone()
+        });
         list.push(TrayApp { name, exe, special, pids, mono, color });
         if list.len() >= 12 {
             break;
