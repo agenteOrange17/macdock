@@ -176,6 +176,27 @@ pub fn log(msg: &str) {
     }
 }
 
+// animaciones (lupa suave, dock que se desliza, Launchpad que aparece, donas): apagadas de entrada para gastar
+// lo menos posible. Se guarda en memoria para no leer el archivo de ajustes en cada cuadro.
+static ANIM: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2); // 2 = aun no se lee
+
+pub fn animations() -> bool {
+    use std::sync::atomic::Ordering;
+    match ANIM.load(Ordering::Relaxed) {
+        2 => {
+            let v = setting("animaciones", false);
+            ANIM.store(v as u8, Ordering::Relaxed);
+            v
+        }
+        v => v == 1,
+    }
+}
+
+pub fn set_animations(on: bool) {
+    ANIM.store(on as u8, std::sync::atomic::Ordering::Relaxed);
+    set_setting("animaciones", on);
+}
+
 /// ajustes de la version Rust: %LOCALAPPDATA%\MacDock\rust-ajustes.txt (lineas "clave=valor")
 pub fn setting(key: &str, default: bool) -> bool {
     let Ok(s) = std::fs::read_to_string(data_dir().join("rust-ajustes.txt")) else { return default };

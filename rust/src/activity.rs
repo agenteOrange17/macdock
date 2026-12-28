@@ -488,8 +488,18 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
                     draw();
                 }
                 TIMER_FAST => {
-                    with(|a| measure(a));
-                    SetTimer(hwnd, TIMER_ANIM, 16, None);
+                    if util::animations() {
+                        with(|a| measure(a));
+                        SetTimer(hwnd, TIMER_ANIM, 16, None);
+                    } else {
+                        // sin animacion: un solo dibujo por segundo
+                        with(|a| {
+                            measure(a);
+                            a.cpu_shown = a.cpu;
+                            a.mem_shown = a.mem;
+                        });
+                        draw();
+                    }
                 }
                 TIMER_ANIM => {
                     // la dona se acerca al valor nuevo poco a poco (un cuarto de segundo mas o menos)

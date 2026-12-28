@@ -82,7 +82,7 @@ fn open() {
         p.input.clear();
         p.page = 0;
         p.hover = None;
-        p.alpha = 60;
+        p.alpha = if crate::util::animations() { 60 } else { 255 }; // sin animacion aparece de una vez
         p.hwnd
     }) else { return };
     unsafe { KillTimer(h, TIMER_FREE) };
@@ -93,7 +93,9 @@ fn open() {
         ShowWindow(h, SW_SHOW);
         SetForegroundWindow(h);
         SetFocus(h);
-        SetTimer(h, TIMER_FADE, 15, None);
+        if crate::util::animations() {
+            SetTimer(h, TIMER_FADE, 15, None);
+        }
     }
 }
 

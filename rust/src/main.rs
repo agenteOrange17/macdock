@@ -509,9 +509,10 @@ fn set_slide(hwnd: HWND, target: f32) {
 }
 
 fn slide_step(hwnd: HWND) {
+    let smooth = util::animations();
     let (done, hidden) = with_app(|a| {
         let d = a.slide_target - a.slide;
-        if d.abs() < 0.02 {
+        if !smooth || d.abs() < 0.02 {
             a.slide = a.slide_target;
         } else {
             a.slide += d * 0.35;
@@ -593,12 +594,15 @@ fn dock_options(hwnd: HWND) {
         Checked(10, "Modo claro de día, oscuro de noche", util::setting("tema_auto", false)),
         Checked(11, "Apps en segundo plano en la barra de arriba", util::setting("bandeja_en_barra", true)),
         Checked(12, "App Nap: apps sin usar en modo eficiencia (con batería)", util::setting("app_nap", true)),
+        Sep,
+        Checked(17, "Animaciones suaves (se ve más bonito, gasta un poco más)", util::animations()),
     ];
     let (x, y) = ui::cursor();
     let id = ui::popup(hwnd, &items, x, y, false);
     match id {
         1..=4 => util::set_setting_num("tam_iconos", [40, 48, 60, 72][id - 1]),
         5 => util::set_setting("lupa", !util::setting("lupa", true)),
+        17 => util::set_animations(!util::animations()),
         6 => util::set_setting("ocultar_dock", !util::setting("ocultar_dock", true)),
         7 => util::set_setting("reservar_espacio", !util::setting("reservar_espacio", false)),
         8 => util::set_setting("pila_descargas", !util::setting("pila_descargas", true)),
@@ -774,9 +778,10 @@ fn update_targets() {
 fn step() -> bool {
     with_app(|a| {
         let mut moving = false;
+        let smooth = util::animations();
         for it in a.items.iter_mut() {
             let d = it.target - it.scale;
-            if d.abs() > 0.004 {
+            if smooth && d.abs() > 0.004 {
                 it.scale += d * 0.35;
                 moving = true;
             } else {
