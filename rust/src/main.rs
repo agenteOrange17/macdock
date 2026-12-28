@@ -59,7 +59,7 @@ use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWI
 use windows_sys::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::Shell::{
-    SHAppBarMessage, ShellExecuteW, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABN_FULLSCREENAPP, ABE_BOTTOM, APPBARDATA,
+    SHAppBarMessage, ShellExecuteW, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABE_BOTTOM, APPBARDATA,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -72,6 +72,7 @@ const PAD: f32 = 9.0;
 
 const DOT: f32 = 6.0;
 const LABEL_H: f32 = 34.0; // espacio arriba para el nombre de la app al pasar el mouse
+const FLOAT: f32 = 6.0; // el dock queda flotando un poquito arriba de la orilla, como en Mac
 
 const TIMER_ANIM: usize = 1;
 const TIMER_REFRESH: usize = 2;
@@ -438,6 +439,9 @@ fn edge_check(hwnd: HWND) {
     if !at_bottom {
         return;
     }
+    if !util::setting("dock_sigue_mouse", false) {
+        return; // el dock se queda en la pantalla principal
+    }
     let fg = unsafe { GetForegroundWindow() };
     if winlist::is_fullscreen(fg) && same_rect(&ui::monitor_of(fg).rcMonitor, &mon) {
         return; // en ese monitor hay un juego o video a pantalla completa
@@ -447,7 +451,7 @@ fn edge_check(hwnd: HWND) {
 
 /// "Ocultar cuando una ventana lo tape": se baja si la ventana activa lo cubre, y sube al llevar el mouse abajo
 fn autohide_check(hwnd: HWND) {
-    if !util::setting("ocultar_dock", false) {
+    if !util::setting("ocultar_dock", true) {
         if with_app(|a| a.slide_target != 0.0).unwrap_or(false) {
             set_slide(hwnd, 0.0);
         }
@@ -567,9 +571,10 @@ fn dock_options(hwnd: HWND) {
         Checked(4, "Muy grandes", size == 72),
         Sep,
         Checked(5, "Efecto lupa", util::setting("lupa", true)),
-        Checked(6, "Ocultar cuando una ventana lo tape", util::setting("ocultar_dock", false)),
-        Checked(7, "Reservar espacio (las ventanas no lo tapan)", util::setting("reservar_espacio", true)),
+        Checked(6, "Ocultar cuando una ventana lo tape", util::setting("ocultar_dock", true)),
+        Checked(7, "Reservar espacio (las ventanas no lo tapan)", util::setting("reservar_espacio", false)),
         Checked(8, "Pila de Descargas", util::setting("pila_descargas", true)),
+        Checked(13, "Con dos pantallas: el dock pasa a la que tenga el mouse abajo", util::setting("dock_sigue_mouse", false)),
         Sep,
         Checked(9, "Esquinas activas (arriba-izq: ventanas, abajo-izq: escritorio)", util::setting("esquinas", false)),
         Checked(10, "Modo claro de día, oscuro de noche", util::setting("tema_auto", false)),
@@ -581,9 +586,20 @@ fn dock_options(hwnd: HWND) {
     match id {
         1..=4 => util::set_setting_num("tam_iconos", [40, 48, 60, 72][id - 1]),
         5 => util::set_setting("lupa", !util::setting("lupa", true)),
-        6 => util::set_setting("ocultar_dock", !util::setting("ocultar_dock", false)),
-        7 => util::set_setting("reservar_espacio", !util::setting("reservar_espacio", true)),
+        6 => util::set_setting("ocultar_dock", !util::setting("ocultar_dock", true)),
+        7 => util::set_setting("reservar_espacio", !util::setting("reservar_espacio", false)),
         8 => util::set_setting("pila_descargas", !util::setting("pila_descargas", true)),
+        13 => {
+            let on = !util::setting("dock_sigue_mouse", false);
+            util::set_setting("dock_sigue_mouse", on);
+            if !on {
+                // de regreso a la pantalla principal
+                let p = primary_rect();
+                if !same_rect(&p, &monitor_rect()) {
+                    move_to_monitor(hwnd, p);
+                }
+            }
+        }
         9 => util::set_setting("esquinas", !util::setting("esquinas", false)),
         10 => {
             util::set_setting("tema_auto", !util::setting("tema_auto", false));
@@ -617,10 +633,16 @@ fn dock_options(hwnd: HWND) {
 fn move_to_monitor(hwnd: HWND, mon: RECT) {
     CUR_MON.with(|c| c.set(mon));
     with_app(|a| {
-        a.dpi = ui::dpi_of_monitor(&mon);
+        let dpi = ui::dpi_of_monitor(&mon);
+        if (dpi - a.dpi).abs() > 0.01 {
+            a.icon_cache.clear(); // otra escala: iconos al tamaño de ese monitor
+        }
+        a.dpi = dpi;
         a.surface = None;
-        a.icon_cache.clear(); // iconos al tamaño de ese monitor
+        a.slide = 0.0; // aparece de una vez, sin animacion rara
+        a.slide_target = 0.0;
     });
+    unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
     unsafe { register_appbar(hwnd) };
     rebuild();
     draw();
@@ -629,7 +651,8 @@ fn move_to_monitor(hwnd: HWND, mon: RECT) {
 /// revisar la orilla solo si hay mas de un monitor (con uno solo no hace falta gastar nada)
 fn setup_edge_timer(hwnd: HWND) {
     unsafe {
-        if ui::monitors().len() > 1 || util::setting("ocultar_dock", false) || util::setting("esquinas", false) {
+        let follow = ui::monitors().len() > 1 && util::setting("dock_sigue_mouse", false);
+        if follow || util::setting("ocultar_dock", true) || util::setting("esquinas", false) {
             SetTimer(hwnd, TIMER_EDGE, 150, None);
         } else {
             KillTimer(hwnd, TIMER_EDGE);
@@ -642,7 +665,7 @@ fn dock_height(dpi: f32) -> f32 {
 }
 
 fn window_height(dpi: f32) -> f32 {
-    (ICON() * MAG() + PAD * 2.0 + DOT + 6.0 + LABEL_H) * dpi
+    (ICON() * MAG() + PAD * 2.0 + DOT + 6.0 + LABEL_H + FLOAT) * dpi
 }
 
 fn draw() {
@@ -658,7 +681,7 @@ fn draw() {
         let sep_w = if sep_at.is_some() && sep_at != Some(0) { GAP * s * 2.0 } else { 0.0 };
         let total: f32 = sizes.iter().sum::<f32>() + GAP * s * (n.saturating_sub(1)) as f32 + sep_w;
         let mut x = w as f32 / 2.0 - total / 2.0;
-        let base = h as f32 - PAD * s - DOT * s; // donde se apoyan los iconos
+        let base = h as f32 - PAD * s - DOT * s - FLOAT * s; // donde se apoyan los iconos
         let mut rects = Vec::with_capacity(n);
         let mut sep_x = None;
         for (i, sz) in sizes.iter().enumerate() {
@@ -672,7 +695,7 @@ fn draw() {
         }
         let bg = (
             w as f32 / 2.0 - total / 2.0 - PAD * s,
-            h as f32 - dock_height(s),
+            h as f32 - dock_height(s) - FLOAT * s,
             total + PAD * s * 2.0,
             dock_height(s),
         );
@@ -1095,7 +1118,7 @@ unsafe fn register_appbar(hwnd: HWND) {
     let m = monitor_rect();
     abd.uEdge = ABE_BOTTOM;
     // "Reservar espacio" apagado o dock que se esconde: no aparta nada (las ventanas usan toda la pantalla)
-    let reserve = util::setting("reservar_espacio", true) && !util::setting("ocultar_dock", false);
+    let reserve = util::setting("reservar_espacio", false) && !util::setting("ocultar_dock", true);
     let hh = if reserve { dock_height(dpi) as i32 + (4.0 * dpi) as i32 } else { 0 };
     abd.rc = RECT { left: m.left, right: m.right, top: m.bottom - hh, bottom: m.bottom };
     SHAppBarMessage(ABM_QUERYPOS, &mut abd);
@@ -1238,9 +1261,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_APPBAR => {
-            if wp as u32 == ABN_FULLSCREENAPP {
-                set_full_hidden(hwnd, lp != 0);
-            }
+            // el aviso de "pantalla completa" de Windows a veces se equivoca con ventanas maximizadas:
+            // MacDock lo revisa el mismo cada vez que cambias de ventana
             0
         }
         WM_DISPLAYCHANGE => {

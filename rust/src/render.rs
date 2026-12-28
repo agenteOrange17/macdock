@@ -71,7 +71,7 @@ impl Surface {
         c.fill(Color::TRANSPARENT);
         let s = f.scale;
         let (bx, by, bw, bh) = f.background;
-        let radius = 16.0 * s;
+        let radius = 18.0 * s;
 
         // fondo tipo vidrio
         if let Some(path) = rounded(bx, by, bw, bh, radius) {

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::System::Power::SetSuspendState;
-use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABN_FULLSCREENAPP, APPBARDATA};
+use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::render::{self, Surface};
@@ -181,27 +181,6 @@ pub fn set_full_for(window: HWND, full: bool) {
     }
     if changes.iter().any(|(_, f)| !f) {
         redraw(true);
-    }
-}
-
-fn set_full_win(hwnd: HWND, full: bool) {
-    let changed = with(|b| {
-        let w = b.wins.iter_mut().find(|w| w.hwnd == hwnd)?;
-        if w.full == full {
-            return None;
-        }
-        w.full = full;
-        if full {
-            w.surface = None;
-        }
-        Some(())
-    })
-    .flatten();
-    if changed.is_some() {
-        unsafe { ShowWindow(hwnd, if full { SW_HIDE } else { SW_SHOWNOACTIVATE }) };
-        if !full {
-            redraw(true);
-        }
     }
 }
 
@@ -642,12 +621,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
             redraw(false);
             1
         }
-        WM_APPBAR => {
-            if wp as u32 == ABN_FULLSCREENAPP {
-                set_full_win(hwnd, lp != 0);
-            }
-            0
-        }
+        WM_APPBAR => 0, // el aviso de pantalla completa de Windows se equivoca a veces: lo revisa MacDock
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }

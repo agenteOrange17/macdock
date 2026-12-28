@@ -5,7 +5,7 @@ use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, IsWindowVisible,
-    IsZoomed, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    IsZoomed, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use crate::util::{from_wide, my_pid, process_path, window_pid};
@@ -124,7 +124,10 @@ pub fn is_fullscreen(h: HWND) -> bool {
         let covers = r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom;
         // maximizada con barra de titulo = ventana normal, no pantalla completa
         let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
-        covers && !(IsZoomed(h) != 0 && style & WS_CAPTION == WS_CAPTION)
+        // una ventana maximizada nunca es "pantalla completa" (los navegadores maximizados no traen barra de titulo
+        // de Windows y antes se confundian con un juego: por eso se escondia la barra de arriba)
+        let _ = style;
+        covers && IsZoomed(h) == 0
     }
 }
 
