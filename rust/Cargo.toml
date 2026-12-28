@@ -7,7 +7,7 @@ description = "MacDock en Rust: el dock estilo Mac gastando lo minimo"
 [dependencies]
 fontdue = { version = "0.9", default-features = false, features = ["std"] }
 # dibujo con orillas suaves (antialias) en memoria, sin depender de nada de Windows
-tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }
 
 [dependencies.windows-sys]
 version = "0.59"

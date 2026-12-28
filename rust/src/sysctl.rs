@@ -266,3 +266,68 @@ pub fn now_playing() -> Option<NowPlaying> {
     }
     None
 }
+
+// ---------- que apps estan sonando (para no ponerlas en modo eficiencia) ----------
+
+const IID_SESSION_MGR2: GUID = GUID { data1: 0x77AA99A0, data2: 0x1BD6, data3: 0x484F, data4: [0x8B, 0xC7, 0x2C, 0x65, 0x4C, 0x9A, 0x9B, 0x6F] };
+const IID_SESSION_CTL2: GUID = GUID { data1: 0xbfb7ff88, data2: 0x7239, data3: 0x4fc9, data4: [0x8f, 0xa2, 0x07, 0xc9, 0x50, 0xbe, 0x9c, 0x6d] };
+
+pub fn audible_pids() -> std::collections::HashSet<u32> {
+    let mut out = std::collections::HashSet::new();
+    unsafe {
+        let mut en: *mut c_void = std::ptr::null_mut();
+        if CoCreateInstance(&CLSID_ENUM, std::ptr::null_mut(), 0x17, &IID_ENUM, &mut en) != 0 || en.is_null() {
+            return out;
+        }
+        let get_default: unsafe extern "system" fn(*mut c_void, i32, i32, *mut *mut c_void) -> i32 = std::mem::transmute(vfn(en, 4));
+        let mut dev: *mut c_void = std::ptr::null_mut();
+        let hr = get_default(en, 0, 1, &mut dev);
+        release(en);
+        if hr != 0 || dev.is_null() {
+            return out;
+        }
+        let activate: unsafe extern "system" fn(*mut c_void, *const GUID, u32, *const c_void, *mut *mut c_void) -> i32 = std::mem::transmute(vfn(dev, 3));
+        let mut mgr: *mut c_void = std::ptr::null_mut();
+        let hr = activate(dev, &IID_SESSION_MGR2, 0x17, std::ptr::null(), &mut mgr);
+        release(dev);
+        if hr != 0 || mgr.is_null() {
+            return out;
+        }
+        let get_enum: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 = std::mem::transmute(vfn(mgr, 5));
+        let mut se: *mut c_void = std::ptr::null_mut();
+        let hr = get_enum(mgr, &mut se);
+        release(mgr);
+        if hr != 0 || se.is_null() {
+            return out;
+        }
+        let count: unsafe extern "system" fn(*mut c_void, *mut i32) -> i32 = std::mem::transmute(vfn(se, 3));
+        let get: unsafe extern "system" fn(*mut c_void, i32, *mut *mut c_void) -> i32 = std::mem::transmute(vfn(se, 4));
+        let mut n = 0;
+        count(se, &mut n);
+        for i in 0..n.min(200) {
+            let mut ctl: *mut c_void = std::ptr::null_mut();
+            if get(se, i, &mut ctl) != 0 || ctl.is_null() {
+                continue;
+            }
+            let state: unsafe extern "system" fn(*mut c_void, *mut i32) -> i32 = std::mem::transmute(vfn(ctl, 3));
+            let mut st = 0;
+            state(ctl, &mut st);
+            if st == 1 {
+                // sonando: ¿de que programa?
+                let qi: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32 = std::mem::transmute(vfn(ctl, 0));
+                let mut c2: *mut c_void = std::ptr::null_mut();
+                if qi(ctl, &IID_SESSION_CTL2, &mut c2) == 0 && !c2.is_null() {
+                    let pid_of: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32 = std::mem::transmute(vfn(c2, 14));
+                    let mut pid = 0u32;
+                    if pid_of(c2, &mut pid) >= 0 && pid != 0 {
+                        out.insert(pid);
+                    }
+                    release(c2);
+                }
+            }
+            release(ctl);
+        }
+        release(se);
+    }
+    out
+}

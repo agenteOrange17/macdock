@@ -11,6 +11,7 @@
 
 mod activity;
 mod applist;
+mod appnap;
 mod banner;
 mod calc;
 mod clockapp;
@@ -37,6 +38,7 @@ mod sysctl;
 mod sysinfo;
 mod taskbar;
 mod text;
+mod trayapps;
 mod ui;
 mod util;
 mod wallpaper;
@@ -571,6 +573,8 @@ fn dock_options(hwnd: HWND) {
         Sep,
         Checked(9, "Esquinas activas (arriba-izq: ventanas, abajo-izq: escritorio)", util::setting("esquinas", false)),
         Checked(10, "Modo claro de día, oscuro de noche", util::setting("tema_auto", false)),
+        Checked(11, "Apps en segundo plano en la barra de arriba", util::setting("bandeja_en_barra", true)),
+        Checked(12, "App Nap: apps sin usar en modo eficiencia (con batería)", util::setting("app_nap", true)),
     ];
     let (x, y) = ui::cursor();
     let id = ui::popup(hwnd, &items, x, y, false);
@@ -584,6 +588,16 @@ fn dock_options(hwnd: HWND) {
         10 => {
             util::set_setting("tema_auto", !util::setting("tema_auto", false));
             auto_theme_tick();
+        }
+        11 => {
+            util::set_setting("bandeja_en_barra", !util::setting("bandeja_en_barra", true));
+            menubar::tray_setting_changed();
+            return;
+        }
+        12 => {
+            util::set_setting("app_nap", !util::setting("app_nap", true));
+            appnap::tick(false);
+            return;
         }
         _ => return,
     }
@@ -1212,6 +1226,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 TIMER_WATCH => {
                     let paused = with_app(|a| a.hidden_full).unwrap_or(false);
                     optimize::watchdog_tick(paused);
+                    appnap::tick(paused);
                 }
                 TIMER_TRASH => {
                     if !with_app(|a| a.hidden_full).unwrap_or(true) {

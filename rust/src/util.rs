@@ -241,10 +241,16 @@ pub fn reg_get_binary(machine: bool, key: &str, name: &str) -> Option<Vec<u8>> {
         if RegOpenKeyExW(reg_root(machine), wide(key).as_ptr(), 0, KEY_READ, &mut hk) != 0 {
             return None;
         }
-        let mut buf = vec![0u8; 64];
-        let mut size = buf.len() as u32;
+        let n = wide(name);
+        let mut size = 0u32;
         let mut kind = 0u32;
-        let r = RegQueryValueExW(hk, wide(name).as_ptr(), std::ptr::null(), &mut kind, buf.as_mut_ptr(), &mut size);
+        // primero el tamaño, luego los datos (algunos valores, como las imagenes de la bandeja, son grandes)
+        if RegQueryValueExW(hk, n.as_ptr(), std::ptr::null(), &mut kind, std::ptr::null_mut(), &mut size) != 0 || size > 4 * 1024 * 1024 {
+            RegCloseKey(hk);
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        let r = RegQueryValueExW(hk, n.as_ptr(), std::ptr::null(), &mut kind, buf.as_mut_ptr(), &mut size);
         RegCloseKey(hk);
         if r == 0 {
             buf.truncate(size as usize);
@@ -253,6 +259,33 @@ pub fn reg_get_binary(machine: bool, key: &str, name: &str) -> Option<Vec<u8>> {
             None
         }
     }
+}
+
+/// nombres de las sub-llaves de una llave del usuario
+pub fn reg_subkeys(key: &str) -> Vec<String> {
+    use windows_sys::Win32::System::Registry::RegEnumKeyExW;
+    let mut out = Vec::new();
+    unsafe {
+        let mut hk: HKEY = std::ptr::null_mut();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, wide(key).as_ptr(), 0, KEY_READ, &mut hk) != 0 {
+            return out;
+        }
+        let mut i = 0;
+        loop {
+            let mut name = vec![0u16; 256];
+            let mut len = name.len() as u32;
+            if RegEnumKeyExW(hk, i, name.as_mut_ptr(), &mut len, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) != 0 {
+                break;
+            }
+            out.push(from_wide(&name[..len as usize]));
+            i += 1;
+            if i > 500 {
+                break;
+            }
+        }
+        RegCloseKey(hk);
+    }
+    out
 }
 
 pub fn reg_set_binary(key: &str, name: &str, data: &[u8]) {

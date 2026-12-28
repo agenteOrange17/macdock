@@ -32,6 +32,7 @@ enum Hit {
     Clock,
     Control,
     Focus,
+    Tray(usize),
 }
 
 struct BarWin {
@@ -52,6 +53,7 @@ struct Bar {
     title: String,
     names: HashMap<String, String>,
     net: (bool, bool),
+    tray: Vec<crate::trayapps::TrayApp>,
 }
 
 thread_local! {
@@ -71,11 +73,24 @@ pub fn create() {
     BAR.with(|b| {
         *b.borrow_mut() = Some(Bar {
             wins: Vec::new(), light: util::light_theme(), fg: std::ptr::null_mut(), app: "Escritorio".into(), title: String::new(),
-            names: HashMap::new(), net: sysinfo::network(),
+            names: HashMap::new(), net: sysinfo::network(), tray: Vec::new(),
         })
     });
     make_windows();
+    refresh_tray();
     unsafe { on_foreground(GetForegroundWindow()) };
+    redraw(true);
+}
+
+/// las apps de la bandeja (se revisan cada minuto)
+fn refresh_tray() {
+    let list = if util::setting("bandeja_en_barra", true) { crate::trayapps::read().unwrap_or_default() } else { Vec::new() };
+    with(|b| b.tray = list);
+}
+
+/// se prendio o apago "Apps en segundo plano en la barra de arriba"
+pub fn tray_setting_changed() {
+    refresh_tray();
     redraw(true);
 }
 
@@ -260,18 +275,20 @@ fn redraw(force: bool) {
     };
     with(|b| {
         let (app, title, light, net) = (b.app.clone(), b.title.clone(), b.light, b.net);
-        for win in b.wins.iter_mut() {
-            draw_one(win, &app, &title, light, net, &bat, &clock, force);
+        let Bar { wins, tray, .. } = b;
+        for win in wins.iter_mut() {
+            draw_one(win, &app, &title, light, net, &bat, &clock, tray, force);
         }
     });
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_one(b: &mut BarWin, app_name: &str, title: &str, light: bool, net: (bool, bool), bat: &Option<sysinfo::Battery>, clock: &str, force: bool) {
+fn draw_one(b: &mut BarWin, app_name: &str, title: &str, light: bool, net: (bool, bool), bat: &Option<sysinfo::Battery>, clock: &str, tray: &[crate::trayapps::TrayApp], force: bool) {
     if b.full {
         return;
     }
-    let key = format!("{}|{}|{}|{:?}|{}|{}", app_name, title, clock, bat.as_ref().map(|x| (x.pct, x.plugged, x.charging)), light, net.0 as u8 * 2 + net.1 as u8);
+    let tray_key: String = tray.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(",");
+    let key = format!("{}|{}|{}|{:?}|{}|{}|{}", app_name, title, clock, bat.as_ref().map(|x| (x.pct, x.plugged, x.charging)), light, net.0 as u8 * 2 + net.1 as u8, tray_key);
     if !force && key == b.last_key && b.surface.is_some() {
         return;
     }
@@ -383,6 +400,26 @@ fn draw_one(b: &mut BarWin, app_name: &str, title: &str, light: bool, net: (bool
     text::draw_centered(pm, Face::Icons, if light { '\u{E706}' } else { '\u{E708}' }, rx + slot / 2.0, hf / 2.0, icon, th.fg);
     hits.push(((rx - 6.0 * s, 0.0, slot + 12.0 * s, hf), Hit::Theme));
     rx -= 18.0 * s;
+
+    // apps en segundo plano (bandeja), de un solo color como en Mac
+    let tsz = 16.0 * s;
+    for (i, t) in tray.iter().enumerate().rev() {
+        if rx - x < 200.0 * s {
+            break; // ya no cabe
+        }
+        let slot = tsz + 8.0 * s;
+        rx -= slot;
+        let r = (rx + (slot - tsz) / 2.0, (hf - tsz) / 2.0, tsz, tsz);
+        match (&t.mono, &t.color) {
+            (Some((dark, white)), _) => render::draw_icon(pm, if light { dark } else { white }, r, 1.0),
+            (None, Some(c)) => render::draw_icon(pm, c, r, 1.0),
+            _ => {
+                text::draw_centered(pm, Face::Icons, '\u{E7F4}', r.0 + tsz / 2.0, hf / 2.0, 13.0 * s, th.fg);
+            }
+        }
+        hits.push(((rx - 2.0 * s, 0.0, slot + 4.0 * s, hf), Hit::Tray(i)));
+        rx -= 4.0 * s;
+    }
 
     // titulo de la ventana, tenue, en lo que sobra
     if !title.is_empty() && title != app_name && rx - x > 80.0 * s {
@@ -517,6 +554,34 @@ fn window_menu(hwnd: HWND, target: HWND, x: i32, y: i32) {
     }
 }
 
+fn tray_menu(hwnd: HWND, i: usize, x: i32, y: i32) {
+    use MenuItem::*;
+    let Some((name, special)) = with(|b| b.tray.get(i).map(|t| (t.name.clone(), t.special.is_some()))).flatten() else { return };
+    let mut items = vec![Disabled(&name), Sep, Item(1, "Abrir")];
+    if !special {
+        items.push(Item(2, "Forzar salida…"));
+    }
+    match ui::popup(hwnd, &items, x, y, true) {
+        1 => {
+            with(|b| {
+                if let Some(t) = b.tray.get(i) {
+                    crate::trayapps::open(t);
+                }
+            });
+        }
+        2 => {
+            if ui::confirm(hwnd, &format!("¿Forzar la salida de {}?\n\nSe cierra de golpe: lo que no hayas guardado en esa app se pierde.", name)) {
+                let pids = with(|b| b.tray.get(i).map(|t| t.pids.clone())).flatten().unwrap_or_default();
+                crate::procs::kill(&pids);
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                refresh_tray();
+                redraw(true);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn click(hwnd: HWND, x: f32) {
     let Some((hits, fg, dpi, light, m)) = with(|b| {
         let w = b.wins.iter().find(|w| w.hwnd == hwnd)?;
@@ -533,6 +598,7 @@ fn click(hwnd: HWND, x: f32) {
         Hit::Clock => crate::notifcenter::toggle(right, my),
         Hit::Net | Hit::Volume | Hit::Battery | Hit::Control => crate::controlcenter::toggle(right, my),
         Hit::Focus => crate::focus::open(),
+        Hit::Tray(i) => tray_menu(hwnd, i, mx, my),
         Hit::Theme => {
             // se cambia en otro hilo: avisarle a todas las ventanas puede tardar
             std::thread::spawn(move || util::set_light_theme(!light));
@@ -554,6 +620,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
                     let net = sysinfo::network();
                     with(|b| b.net = net);
                     crate::clockapp::check_alarms();
+                    refresh_tray();
                     crate::wallpaper::tick();
                     crate::auto_theme_tick();
                     redraw(false);
