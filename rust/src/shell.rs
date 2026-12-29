@@ -254,3 +254,41 @@ pub fn drag_files(hwnd: windows_sys::Win32::Foundation::HWND, paths: &[std::path
         }
     }
 }
+
+/// busca archivos y carpetas con el indice que Windows ya tiene (rapido, sin recorrer el disco)
+/// (nombre, ruta). Puede tardar un poquito: llamarla desde otro hilo.
+pub fn search_files(query: &str, max: usize) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    let enc: String = query.bytes().map(|b| if b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_' { (b as char).to_string() } else { format!("%{:02X}", b) }).collect();
+    let src = format!("search-ms:query={}&crumb=location:{}", enc, home);
+    unsafe {
+        let mut folder: *mut c_void = std::ptr::null_mut();
+        if SHCreateItemFromParsingName(wide(&src).as_ptr(), std::ptr::null_mut(), &IID_ISHELLITEM, &mut folder) != 0 || folder.is_null() {
+            return out;
+        }
+        let bind: unsafe extern "system" fn(*mut c_void, *mut c_void, *const GUID, *const GUID, *mut *mut c_void) -> i32 = std::mem::transmute(vfn(folder, 3));
+        let mut en: *mut c_void = std::ptr::null_mut();
+        let hr = bind(folder, std::ptr::null_mut(), &BHID_ENUMITEMS, &IID_IENUMSHELLITEMS, &mut en);
+        release(folder);
+        if hr != 0 || en.is_null() {
+            return out;
+        }
+        let next: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void, *mut u32) -> i32 = std::mem::transmute(vfn(en, 3));
+        while out.len() < max {
+            let mut item: *mut c_void = std::ptr::null_mut();
+            let mut got = 0u32;
+            if next(en, 1, &mut item, &mut got) != 0 || got == 0 || item.is_null() {
+                break;
+            }
+            let path = display_name(item, 0x80058000u32 as i32); // ruta del archivo
+            let name = display_name(item, 0);
+            release(item);
+            if let (Some(p), Some(n)) = (path, name) {
+                out.push((n, p));
+            }
+        }
+        release(en);
+    }
+    out
+}

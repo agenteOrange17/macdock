@@ -159,6 +159,35 @@ fn enc(q: &str) -> String {
     out
 }
 
+// archivos del indice de Windows: se buscan en otro hilo (un ratito despues de que dejas de escribir)
+const WM_FILES_READY: u32 = WM_APP + 21;
+static FILES: std::sync::Mutex<(String, Vec<(String, String)>)> = std::sync::Mutex::new((String::new(), Vec::new()));
+static FILES_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn search_files_later(q: String, hwnd: HWND) {
+    use std::sync::atomic::Ordering;
+    let id = FILES_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let hw = hwnd as usize;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        if FILES_SEQ.load(Ordering::SeqCst) != id {
+            return; // seguiste escribiendo
+        }
+        unsafe {
+            windows_sys::Win32::System::Com::CoInitializeEx(std::ptr::null(), windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED as u32);
+        }
+        let found = crate::shell::search_files(&q, 6);
+        unsafe { windows_sys::Win32::System::Com::CoUninitialize() };
+        if FILES_SEQ.load(Ordering::SeqCst) != id {
+            return;
+        }
+        if let Ok(mut f) = FILES.lock() {
+            *f = (q, found);
+        }
+        unsafe { PostMessageW(hw as HWND, WM_FILES_READY, 0, 0) };
+    });
+}
+
 fn recompute() {
     with(|s| {
         let q_raw = s.input.text.trim().to_string();
@@ -198,6 +227,18 @@ fn recompute() {
             let sc = applist::score(&applist::search_key(name), &q).max(words.split(' ').map(|w| applist::score(w, &q)).max().unwrap_or(0).saturating_sub(100));
             if sc > 0 {
                 rows.push((sc, Row { title: name.to_string(), sub: "Acción", glyph: g, icon_path: None, action: act }));
+            }
+        }
+        // archivos y carpetas (del indice de Windows)
+        if q_raw.chars().count() >= 2 {
+            let cached = FILES.lock().ok().filter(|f| f.0 == q_raw).map(|f| f.1.clone());
+            match cached {
+                Some(list) => {
+                    for (k, (name, path)) in list.into_iter().enumerate() {
+                        rows.push((40 - k as u32, Row { title: name, sub: "Archivo", glyph: ' ', icon_path: Some(path.clone()), action: Action::Open(path) }));
+                    }
+                }
+                None => search_files_later(q_raw.clone(), s.hwnd),
             }
         }
         rows.sort_by(|a, b| b.0.cmp(&a.0));
@@ -350,6 +391,14 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
     match msg {
         WM_HOTKEY if wp as i32 == HK_SPOT => {
             toggle();
+            0
+        }
+        WM_FILES_READY => {
+            // llegaron los archivos: se agregan sin mover lo que ya elegiste
+            let sel = with(|s| s.sel).unwrap_or(0);
+            recompute();
+            with(|s| s.sel = sel.min(s.rows.len().saturating_sub(1)));
+            draw();
             0
         }
         WM_APPS_READY => {
