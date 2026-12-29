@@ -371,7 +371,12 @@ fn load_pins() -> Vec<Item> {
             if out.iter().any(|i| i.exe == exe) {
                 continue;
             }
-            let name = std::path::Path::new(l).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = if exe.starts_with("shell:appsfolder") {
+                shell::name_of(l).unwrap_or_else(|| l.rsplit('!').next().unwrap_or(l).to_string())
+            } else {
+                std::path::Path::new(l).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+            };
+            let exe = if exe.starts_with("shell:appsfolder") { String::new() } else { exe }; // se reconocen por su identidad
             out.push(Item { name, launch: l.to_string(), exe, pin: Pin::Extra(l.to_string()), icon: None, windows: Vec::new(), scale: 1.0, target: 1.0, special: Special::No });
         }
     }
@@ -663,11 +668,20 @@ fn rebuild() {
         let mut items = load_pins();
         let pinned = items.len();
         for w in &wins {
-            if let Some(it) = items.iter_mut().find(|i| !i.exe.is_empty() && i.exe == w.exe) {
+            // apps de la Tienda: se agrupan por su identidad (varias comparten ApplicationFrameHost)
+            let store = w.store_launch();
+            let found = match &store {
+                Some(key) => items.iter_mut().find(|i| i.launch.eq_ignore_ascii_case(key)),
+                None => items.iter_mut().find(|i| !i.exe.is_empty() && i.exe == w.exe),
+            };
+            if let Some(it) = found {
                 it.windows.push(w.hwnd);
             } else {
-                let name = std::path::Path::new(&w.exe).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                items.push(Item { name, launch: w.exe.clone(), exe: w.exe.clone(), pin: Pin::None, icon: None, windows: vec![w.hwnd], scale: 1.0, target: 1.0, special: Special::No });
+                let (launch, name) = match &store {
+                    Some(key) => (key.clone(), a.names.entry(key.clone()).or_insert_with(|| shell::name_of(key).unwrap_or_default()).clone()),
+                    None => (w.exe.clone(), std::path::Path::new(&w.exe).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()),
+                };
+                items.push(Item { name, launch, exe: w.exe.clone(), pin: Pin::None, icon: None, windows: vec![w.hwnd], scale: 1.0, target: 1.0, special: Special::No });
             }
         }
         // Windows da las ventanas de la mas reciente a la mas vieja; las que ya estaban conservan su orden
@@ -693,7 +707,7 @@ fn rebuild() {
             if let Some(&s) = old.get(&it.launch) {
                 it.scale = s;
             }
-            if it.windows.first().is_some() && matches!(it.pin, Pin::None) {
+            if it.windows.first().is_some() && matches!(it.pin, Pin::None) && !it.launch.to_lowercase().starts_with("shell:appsfolder") {
                 // abierta pero no anclada: nombre bonito ("Google Chrome")
                 it.name = sysinfo::app_name(&it.exe, &mut a.names);
             }

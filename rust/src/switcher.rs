@@ -66,19 +66,85 @@ pub fn create() -> HWND {
     hwnd
 }
 
+// Plan B para Alt+Tab: Windows casi nunca deja apartarlo con un atajo normal, asi que se escucha solo esa
+// combinacion desde un hilo aparte (asi nunca se atora el teclado aunque MacDock este ocupado). Todo lo demas
+// del teclado pasa directo, sin tocarse.
+static HOOK_TARGET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static HOOK_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // false en juegos
+static HOOK_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+unsafe extern "system" fn kb_hook(code: i32, wp: usize, lp: isize) -> isize {
+    use std::sync::atomic::Ordering;
+    if code == 0 && (wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize) && HOOK_ON.load(Ordering::Relaxed) {
+        let kb = &*(lp as *const KBDLLHOOKSTRUCT);
+        if kb.vkCode == 0x09 && kb.flags & LLKHF_ALTDOWN != 0 {
+            let shift = GetAsyncKeyState(0x10) < 0;
+            let target = HOOK_TARGET.load(Ordering::Relaxed) as HWND;
+            if !target.is_null() {
+                PostMessageW(target, WM_HOTKEY, if shift { HK_PREV } else { HK_NEXT } as usize, 0);
+                // una tecla "vacia" para que, al soltar Alt, la app de enfrente no abra su menu
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_KEYBOARD, KEYEVENTF_KEYUP};
+                let mut inp: [INPUT; 2] = std::mem::zeroed();
+                inp[0].r#type = INPUT_KEYBOARD;
+                inp[0].Anonymous.ki.wVk = 0xE8;
+                inp[1].r#type = INPUT_KEYBOARD;
+                inp[1].Anonymous.ki.wVk = 0xE8;
+                inp[1].Anonymous.ki.dwFlags = KEYEVENTF_KEYUP;
+                SendInput(2, inp.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+                return 1; // este Alt+Tab ya no le llega a Windows
+            }
+        }
+    }
+    CallNextHookEx(std::ptr::null_mut(), code, wp, lp)
+}
+
+fn start_hook(target: HWND) {
+    use std::sync::atomic::Ordering;
+    HOOK_TARGET.store(target as usize, Ordering::Relaxed);
+    HOOK_ON.store(true, Ordering::Relaxed);
+    if HOOK_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| unsafe {
+        let hinst = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
+        let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), hinst, 0);
+        if hook.is_null() {
+            util::log("No se pudo usar Alt+Tab estilo Mac: se queda el de Windows.");
+            HOOK_STARTED.store(false, Ordering::SeqCst);
+            return;
+        }
+        util::log("Alt+Tab estilo Mac listo (plan B).");
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {}
+        UnhookWindowsHookEx(hook);
+    });
+}
+
 fn set_keys(on: bool) {
+    use std::sync::atomic::Ordering;
     with(|s| unsafe {
         if on && !s.keys_on {
+            if HOOK_STARTED.load(Ordering::SeqCst) {
+                HOOK_ON.store(true, Ordering::Relaxed);
+                s.keys_on = true;
+                return;
+            }
             let a = RegisterHotKey(s.hwnd, HK_NEXT, MOD_ALT, 0x09) != 0;
             let b = RegisterHotKey(s.hwnd, HK_PREV, MOD_ALT | MOD_SHIFT, 0x09) != 0;
-            s.keys_on = a || b;
-            thread_local! { static WARNED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-            if !a && !WARNED.with(|w| w.replace(true)) {
-                util::log("No se pudo apartar Alt+Tab (otro programa lo usa): se queda el de Windows. Se vuelve a intentar cada 30 s.");
+            if a {
+                s.keys_on = true;
+            } else {
+                if b {
+                    UnregisterHotKey(s.hwnd, HK_PREV);
+                }
+                // Windows no lo deja apartar: plan B
+                start_hook(s.hwnd);
+                s.keys_on = true;
             }
         } else if !on && s.keys_on {
             UnregisterHotKey(s.hwnd, HK_NEXT);
             UnregisterHotKey(s.hwnd, HK_PREV);
+            HOOK_ON.store(false, Ordering::Relaxed); // en juegos, Alt+Tab vuelve a ser el de Windows
             s.keys_on = false;
         }
     });
@@ -127,11 +193,17 @@ pub fn set_enabled(on: bool) {
 fn build_groups(s: &mut Sw) {
     let mut groups: Vec<Group> = Vec::new();
     for w in winlist::app_windows() {
-        if let Some(g) = groups.iter_mut().find(|g| g.exe == w.exe) {
+        // apps de la Tienda: por su identidad (asi tienen su icono y nombre de verdad)
+        let key = w.store_launch().unwrap_or_else(|| w.exe.clone());
+        if let Some(g) = groups.iter_mut().find(|g| g.exe == key) {
             g.windows.push(w.hwnd);
         } else {
-            let name = sysinfo::app_name(&w.exe, &mut s.names);
-            groups.push(Group { name, windows: vec![w.hwnd], exe: w.exe });
+            let name = if key.starts_with("shell:") {
+                s.names.entry(key.clone()).or_insert_with(|| crate::shell::name_of(&key).unwrap_or_default()).clone()
+            } else {
+                sysinfo::app_name(&w.exe, &mut s.names)
+            };
+            groups.push(Group { name, windows: vec![w.hwnd], exe: key });
         }
     }
     s.groups = groups;

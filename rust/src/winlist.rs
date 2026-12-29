@@ -15,6 +15,17 @@ pub struct AppWindow {
     pub exe: String, // ruta completa en minusculas
 }
 
+impl AppWindow {
+    /// apps de la Tienda (WhatsApp, Calculadora, Fotos...): su programa vive en WindowsApps o las muestra
+    /// ApplicationFrameHost, asi que su icono y su nombre salen de su identidad (AppUserModelID)
+    pub fn store_launch(&self) -> Option<String> {
+        if !(self.exe.contains("\\windowsapps\\") || self.exe.ends_with("\\applicationframehost.exe")) {
+            return None;
+        }
+        crate::shell::window_app_id(self.hwnd).map(|id| format!("shell:AppsFolder\\{}", id))
+    }
+}
+
 fn class_name(h: HWND) -> String {
     let mut buf = [0u16; 128];
     let n = unsafe { GetClassNameW(h, buf.as_mut_ptr(), buf.len() as i32) };

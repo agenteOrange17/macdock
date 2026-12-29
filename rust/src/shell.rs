@@ -117,6 +117,68 @@ unsafe fn display_name(item: *mut c_void, sigdn: i32) -> Option<String> {
     Some(out)
 }
 
+/// nombre que muestra Windows para algo ("shell:AppsFolder\\..." -> "WhatsApp")
+pub fn name_of(path: &str) -> Option<String> {
+    unsafe {
+        let mut item: *mut c_void = std::ptr::null_mut();
+        let p = wide(path);
+        if SHCreateItemFromParsingName(p.as_ptr(), std::ptr::null_mut(), &IID_ISHELLITEM, &mut item) != 0 || item.is_null() {
+            return None;
+        }
+        let n = display_name(item, 0);
+        release(item);
+        n.filter(|s| !s.is_empty())
+    }
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn SHGetPropertyStoreForWindow(hwnd: windows_sys::Win32::Foundation::HWND, riid: *const GUID, ppv: *mut *mut c_void) -> i32;
+}
+
+const IID_IPROPERTYSTORE: GUID = GUID { data1: 0x886d8eeb, data2: 0x8cf2, data3: 0x4446, data4: [0x8d, 0x02, 0xcd, 0xba, 0x1d, 0xbd, 0xcf, 0x99] };
+
+#[repr(C)]
+struct PropKey {
+    fmtid: GUID,
+    pid: u32,
+}
+
+/// identidad de la app de una ventana (AppUserModelID). Las apps de la Tienda (WhatsApp, Calculadora...)
+/// la tienen siempre; con ella se sacan su icono y su nombre de verdad
+pub fn window_app_id(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<String> {
+    const PKEY_APPUSERMODEL_ID: PropKey = PropKey {
+        fmtid: GUID { data1: 0x9f4c2855, data2: 0x9f79, data3: 0x4b39, data4: [0xa8, 0xd0, 0xe1, 0xd4, 0x2d, 0xe1, 0xd5, 0xf3] },
+        pid: 5,
+    };
+    unsafe {
+        let mut ps: *mut c_void = std::ptr::null_mut();
+        if SHGetPropertyStoreForWindow(hwnd, &IID_IPROPERTYSTORE, &mut ps) != 0 || ps.is_null() {
+            return None;
+        }
+        // IPropertyStore::GetValue (lugar 5) -> PROPVARIANT (tipo en los 2 primeros bytes, texto en el byte 8)
+        let get: unsafe extern "system" fn(*mut c_void, *const PropKey, *mut [u64; 3]) -> i32 = std::mem::transmute(vfn(ps, 5));
+        let mut pv = [0u64; 3];
+        let hr = get(ps, &PKEY_APPUSERMODEL_ID, &mut pv);
+        release(ps);
+        if hr != 0 {
+            return None;
+        }
+        let vt = (pv[0] & 0xFFFF) as u16;
+        let s = pv[1] as *mut u16;
+        if vt != 31 || s.is_null() {
+            return None; // 31 = texto
+        }
+        let mut n = 0;
+        while *s.add(n) != 0 {
+            n += 1;
+        }
+        let out = from_wide(std::slice::from_raw_parts(s, n));
+        CoTaskMemFree(s as *const c_void);
+        Some(out).filter(|x| !x.is_empty())
+    }
+}
+
 /// apps de la carpeta "Aplicaciones" de Windows: (nombre, lo que se abre)
 pub fn apps_folder() -> Vec<(String, String)> {
     let mut out = Vec::new();

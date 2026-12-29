@@ -221,8 +221,12 @@ pub fn on_foreground(h: HWND) {
             let path = util::process_path(util::window_pid(h));
             let stem = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
             b.title = winlist::title_of(h);
-            b.app = if stem == "applicationframehost" || path.is_empty() {
-                // apps de la Tienda: el nombre viene en el titulo
+            let store = if stem == "applicationframehost" || path.to_lowercase().contains("\\windowsapps\\") { crate::shell::window_app_id(h) } else { None };
+            b.app = if let Some(id) = store {
+                // apps de la Tienda: su nombre de verdad ("WhatsApp", no "WhatsApp.Root")
+                let key = format!("shell:AppsFolder\\{}", id);
+                b.names.entry(key.clone()).or_insert_with(|| crate::shell::name_of(&key).unwrap_or_default()).clone()
+            } else if stem == "applicationframehost" || path.is_empty() {
                 b.title.rsplit(" - ").next().unwrap_or("").to_string()
             } else if stem == "explorer" && cls != "CabinetWClass" {
                 "Escritorio".into()
