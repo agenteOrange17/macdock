@@ -23,6 +23,7 @@ use crate::text::{self, Face};
 use crate::{shell, ui, util};
 
 const TIMER_ICONS: usize = 1;
+const TIMER_WATCH: usize = 2; // mira si la carpeta cambio (solo con Finder abierto)
 const SIDEBAR_W: f32 = 190.0;
 const FOOT_H: f32 = 30.0;
 
@@ -80,6 +81,8 @@ struct Fd {
     resizing: Option<((i32, i32), (f32, f32))>,
     surface: Option<Surface>,
     error: Option<String>,
+    dir_stamp: Option<SystemTime>,       // ultima vez que cambio la carpeta (para actualizar sola)
+    press: Option<(usize, f32, f32)>,    // para arrastrar archivos hacia afuera
 }
 
 thread_local! {
@@ -163,9 +166,91 @@ fn list(dir: &Path) -> Result<Vec<Entry>, String> {
             break;
         }
     }
-    // carpetas primero, luego por nombre (sin importar mayusculas)
-    v.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    sort_entries(&mut v);
     Ok(v)
+}
+
+/// carpetas primero; luego por nombre, fecha (lo mas nuevo arriba), tipo o tamaño (lo mas grande arriba)
+fn sort_entries(v: &mut [Entry]) {
+    let mode = util::setting_num("finder_orden", 0);
+    let ext = |e: &Entry| std::path::Path::new(&e.name).extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+    v.sort_by(|a, b| {
+        b.is_dir.cmp(&a.is_dir).then_with(|| match mode {
+            1 => b.modified.cmp(&a.modified),
+            2 => ext(a).cmp(&ext(b)).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+            3 => b.size.cmp(&a.size),
+            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        })
+    });
+}
+
+fn dir_stamp(p: &Path) -> Option<SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// la carpeta cambio (algo se agrego, borro o renombro): se vuelve a leer sin perder lo que estabas viendo
+fn refresh_if_changed() {
+    let Some((path, old)) = with(|f| (f.path.clone(), f.dir_stamp)) else { return };
+    let now = dir_stamp(&path);
+    if now == old {
+        return;
+    }
+    if let Ok(v) = list(&path) {
+        with(|f| {
+            let sel_name = f.sel.and_then(|k| f.shown.get(k).and_then(|&i| f.entries.get(i))).map(|e| e.name.clone());
+            f.entries = v;
+            f.dir_stamp = now;
+            refilter_in(f);
+            f.sel = sel_name.and_then(|n| f.shown.iter().position(|&i| f.entries[i].name == n));
+        });
+        draw();
+    }
+}
+
+/// archivos soltados en el Finder: van a la carpeta de abajo del mouse o a la que estas viendo.
+/// En el mismo disco se mueven, en otro se copian (como el Explorador)
+unsafe fn dropped(_hwnd: HWND, hdrop: windows_sys::Win32::UI::Shell::HDROP) {
+    use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint, FO_COPY, FO_MOVE};
+    let n = DragQueryFileW(hdrop, 0xFFFF_FFFF, std::ptr::null_mut(), 0);
+    let mut files: Vec<PathBuf> = Vec::new();
+    for i in 0..n {
+        let len = DragQueryFileW(hdrop, i, std::ptr::null_mut(), 0) as usize;
+        let mut buf = vec![0u16; len + 1];
+        DragQueryFileW(hdrop, i, buf.as_mut_ptr(), buf.len() as u32);
+        files.push(PathBuf::from(String::from_utf16_lossy(&buf[..len])));
+    }
+    let mut pt: windows_sys::Win32::Foundation::POINT = std::mem::zeroed();
+    DragQueryPoint(hdrop, &mut pt);
+    DragFinish(hdrop);
+    let (x, y) = (pt.x as f32, pt.y as f32);
+    let target = with(|f| {
+        let over = f.hits.iter().rev().find(|(r, _)| macwin::inside(*r, x, y)).map(|h| h.1);
+        match over {
+            Some(Hit::Item(k)) => f.shown.get(k).and_then(|&i| f.entries.get(i)).filter(|e| e.is_dir).map(|e| e.path.clone()),
+            _ => None,
+        }
+        .unwrap_or_else(|| f.path.clone())
+    });
+    let Some(target) = target else { return };
+    let files: Vec<PathBuf> = files.into_iter().filter(|p| p.parent() != Some(target.as_path()) && *p != target).collect();
+    if files.is_empty() {
+        return;
+    }
+    let drive = |p: &Path| p.components().next().map(|c| c.as_os_str().to_string_lossy().to_lowercase());
+    let same = files.iter().all(|p| drive(p) == drive(&target));
+    file_op(if same { FO_MOVE } else { FO_COPY }, &files, &target, false);
+    refresh_if_changed();
+}
+
+fn open_terminal(dir: &Path) {
+    let d = dir.to_string_lossy();
+    // Terminal de Windows si esta; si no, PowerShell
+    let wt = std::env::var("LOCALAPPDATA").map(|l| std::path::Path::new(&l).join(r"Microsoft\WindowsApps\wt.exe")).ok();
+    if wt.map(|p| p.exists()).unwrap_or(false) {
+        ui::run("wt.exe", &format!("-d \"{}\"", d));
+    } else {
+        ui::run("powershell.exe", &format!("-NoExit -Command \"Set-Location -LiteralPath '{}'\"", d.replace('\'', "''")));
+    }
 }
 
 fn fmt_date(t: Option<SystemTime>) -> String {
@@ -226,7 +311,7 @@ pub fn open(at: Option<PathBuf>) {
                     hwnd: h, open: false, pos: (0, 0), size: (980.0, 620.0), d: 1.0, path: PathBuf::new(), back: Vec::new(), fwd: Vec::new(),
                     entries: Vec::new(), shown: Vec::new(), view: View::Icons, sel: None, scroll: 0.0, icons: HashMap::new(), search: LineInput::default(),
                     searching: false, rename: None, quicklook: None, hits: Vec::new(), side: sidebar(), hover_close: false, last_click: None,
-                    resizing: None, surface: None, error: None,
+                    resizing: None, surface: None, error: None, dir_stamp: None, press: None,
                 })
             });
             h
@@ -248,6 +333,8 @@ pub fn open(at: Option<PathBuf>) {
     let target = at.unwrap_or_else(|| PathBuf::from(util::downloads_dir()));
     go(target, true);
     unsafe {
+        windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1); // soltar archivos en el Finder
+        SetTimer(hwnd, TIMER_WATCH, 1500, None);
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
         SetFocus(hwnd);
@@ -263,7 +350,10 @@ fn close() {
         f.rename = None;
         f.hwnd
     }) {
-        unsafe { ShowWindow(h, SW_HIDE) };
+        unsafe {
+            KillTimer(h, TIMER_WATCH);
+            ShowWindow(h, SW_HIDE);
+        }
     }
 }
 
@@ -276,6 +366,7 @@ fn go(dir: PathBuf, remember: bool) {
                     f.back.push(f.path.clone());
                     f.fwd.clear();
                 }
+                f.dir_stamp = dir_stamp(&dir);
                 f.path = dir;
                 f.entries = v;
                 f.error = None;
@@ -297,13 +388,15 @@ fn go(dir: PathBuf, remember: bool) {
 }
 
 fn refilter() {
-    with(|f| {
-        let q = crate::applist::search_key(f.search.text.trim());
-        f.shown = f.entries.iter().enumerate().filter(|(_, e)| q.is_empty() || crate::applist::search_key(&e.name).contains(&q)).map(|(i, _)| i).collect();
-        if f.sel.map(|s| s >= f.shown.len()).unwrap_or(false) {
-            f.sel = None;
-        }
-    });
+    with(refilter_in);
+}
+
+fn refilter_in(f: &mut Fd) {
+    let q = crate::applist::search_key(f.search.text.trim());
+    f.shown = f.entries.iter().enumerate().filter(|(_, e)| q.is_empty() || crate::applist::search_key(&e.name).contains(&q)).map(|(i, _)| i).collect();
+    if f.sel.map(|s| s >= f.shown.len()).unwrap_or(false) {
+        f.sel = None;
+    }
 }
 
 fn selected() -> Option<Entry> {
@@ -963,19 +1056,41 @@ fn context_menu(item: Option<usize>) {
     } else {
         let view = with(|f| f.view).unwrap_or(View::Icons);
         let paste_ok = can_paste();
+        let order = util::setting_num("finder_orden", 0);
+        let sort_items = [
+            Checked(20, "Nombre", order == 0),
+            Checked(21, "Fecha", order == 1),
+            Checked(22, "Tipo", order == 2),
+            Checked(23, "Tamaño", order == 3),
+        ];
         let items = [
             Item(10, "Nueva carpeta"),
             if paste_ok { Item(16, "Pegar (Ctrl+V)") } else { Disabled("Pegar (Ctrl+V)") },
+            Item(18, "Abrir terminal aquí"),
             Item(11, "Abrir esta carpeta en el Explorador"),
             Item(17, "Propiedades de la carpeta"),
             Sep,
             Checked(12, "Ver como iconos", view == View::Icons),
             Checked(13, "Ver como lista", view == View::List),
+            Sub("Ordenar por", &sort_items),
             Item(14, "Actualizar"),
         ];
         match ui::popup(h, &items, x, y, true) {
             10 => new_folder(),
             16 => paste(),
+            18 => {
+                let p = with(|f| f.path.clone()).unwrap_or_default();
+                open_terminal(&p);
+            }
+            id @ 20..=23 => {
+                util::set_setting_num("finder_orden", (id - 20) as i32);
+                with(|f| {
+                    sort_entries(&mut f.entries);
+                    refilter_in(f);
+                    f.sel = None;
+                });
+                draw();
+            }
             17 => {
                 let p = with(|f| f.path.clone()).unwrap_or_default();
                 properties(&p);
@@ -1086,11 +1201,29 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
                 let start = ui::cursor();
                 with(|f| f.resizing = Some((start, f.size)));
                 SetCapture(hwnd);
+            } else if let Some(Hit::Item(k)) = h {
+                with(|f| f.press = Some((k, x, y)));
             }
             0
         }
         WM_MOUSEMOVE => {
             let (x, y) = ui::lparam_xy(lp);
+            // arrastrar un archivo hacia otra app o carpeta
+            if wp & 0x0001 != 0 {
+                if let Some((k, px, py)) = with(|f| f.press).flatten() {
+                    if (x - px).abs() > 6.0 || (y - py).abs() > 6.0 {
+                        with(|f| f.press = None);
+                        let path = with(|f| f.shown.get(k).and_then(|&i| f.entries.get(i)).map(|e| e.path.clone())).flatten();
+                        if let Some(p) = path {
+                            shell::drag_files(hwnd, &[p]);
+                            refresh_if_changed();
+                        }
+                        return 0;
+                    }
+                }
+            } else {
+                with(|f| f.press = None);
+            }
             let resize = with(|f| f.resizing).flatten();
             if let Some((start, size)) = resize {
                 let (cx, cy) = ui::cursor();
@@ -1113,6 +1246,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
             0
         }
         WM_LBUTTONUP => {
+            with(|f| f.press = None);
             if with(|f| f.resizing.take()).flatten().is_some() {
                 ReleaseCapture();
                 return 0;
@@ -1253,6 +1387,16 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
                 0x56 if ctrl && !renaming && !searching => paste(),
                 _ => return DefWindowProcW(hwnd, msg, wp, lp),
             }
+            0
+        }
+        WM_TIMER if wp == TIMER_WATCH => {
+            if with(|f| f.open && f.rename.is_none() && f.error.is_none()).unwrap_or(false) {
+                refresh_if_changed();
+            }
+            0
+        }
+        WM_DROPFILES => {
+            dropped(hwnd, wp as windows_sys::Win32::UI::Shell::HDROP);
             0
         }
         WM_TIMER if wp == TIMER_ICONS => {

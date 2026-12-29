@@ -483,29 +483,8 @@ fn toggle_quicklook() {
 
 /// arrastrar un archivo de la pila a otra app (o al escritorio, a una carpeta...): lo hace Windows
 fn drag_out(i: usize) {
-    use windows_sys::Win32::UI::Shell::{ILFindLastID, ILFree, ILRemoveLastID, SHCreateDataObject, SHDoDragDrop, SHParseDisplayName};
     let Some((hwnd, path)) = with(|s| s.entries.get(i).map(|e| (s.hwnd, e.path.clone()))).flatten() else { return };
-    const IID_IDATAOBJECT: windows_sys::core::GUID =
-        windows_sys::core::GUID { data1: 0x0000010e, data2: 0, data3: 0, data4: [0xc0, 0, 0, 0, 0, 0, 0, 0x46] };
-    unsafe {
-        let mut full: *mut windows_sys::Win32::UI::Shell::Common::ITEMIDLIST = std::ptr::null_mut();
-        if SHParseDisplayName(util::wide(&path.to_string_lossy()).as_ptr(), std::ptr::null_mut(), &mut full, 0, std::ptr::null_mut()) != 0 || full.is_null() {
-            return;
-        }
-        let parent = windows_sys::Win32::UI::Shell::ILClone(full);
-        ILRemoveLastID(parent);
-        let child = ILFindLastID(full) as *const _;
-        let mut obj: *mut std::ffi::c_void = std::ptr::null_mut();
-        if SHCreateDataObject(parent, 1, &child, std::ptr::null_mut(), &IID_IDATAOBJECT, &mut obj) == 0 && !obj.is_null() {
-            let mut effect: u32 = 0;
-            // copiar, mover o hacer acceso directo: lo decide quien lo recibe
-            SHDoDragDrop(hwnd, obj, std::ptr::null_mut(), 1 | 2 | 4, &mut effect);
-            let release: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32 = std::mem::transmute(*(*(obj as *const *const usize)).add(2));
-            release(obj);
-        }
-        ILFree(parent);
-        ILFree(full);
-    }
+    shell::drag_files(hwnd, &[path]);
     // por si lo moviste: se vuelve a leer la carpeta
     let dir = with(|s| s.dir.clone());
     if let Some(dir) = dir {

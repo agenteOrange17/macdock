@@ -221,3 +221,36 @@ pub fn apps_folder() -> Vec<(String, String)> {
     }
     out
 }
+
+/// arrastrar archivos de MacDock a cualquier app o carpeta (copiar, mover o acceso directo: lo decide quien recibe)
+pub fn drag_files(hwnd: windows_sys::Win32::Foundation::HWND, paths: &[std::path::PathBuf]) {
+    use windows_sys::Win32::UI::Shell::{ILClone, ILFindLastID, ILFree, ILRemoveLastID, SHCreateDataObject, SHDoDragDrop, SHParseDisplayName};
+    const IID_IDATAOBJECT: GUID = GUID { data1: 0x0000010e, data2: 0, data3: 0, data4: [0xc0, 0, 0, 0, 0, 0, 0, 0x46] };
+    let Some(first) = paths.first() else { return };
+    unsafe {
+        // todos deben estar en la misma carpeta (la de la primera)
+        let mut fulls = Vec::new();
+        for p in paths.iter().filter(|p| p.parent() == first.parent()) {
+            let mut full: *mut windows_sys::Win32::UI::Shell::Common::ITEMIDLIST = std::ptr::null_mut();
+            if SHParseDisplayName(wide(&p.to_string_lossy()).as_ptr(), std::ptr::null_mut(), &mut full, 0, std::ptr::null_mut()) == 0 && !full.is_null() {
+                fulls.push(full);
+            }
+        }
+        if fulls.is_empty() {
+            return;
+        }
+        let parent = ILClone(fulls[0]);
+        ILRemoveLastID(parent);
+        let children: Vec<*const windows_sys::Win32::UI::Shell::Common::ITEMIDLIST> = fulls.iter().map(|f| ILFindLastID(*f) as *const _).collect();
+        let mut obj: *mut c_void = std::ptr::null_mut();
+        if SHCreateDataObject(parent, children.len() as u32, children.as_ptr(), std::ptr::null_mut(), &IID_IDATAOBJECT, &mut obj) == 0 && !obj.is_null() {
+            let mut effect: u32 = 0;
+            SHDoDragDrop(hwnd, obj, std::ptr::null_mut(), 1 | 2 | 4, &mut effect);
+            release(obj);
+        }
+        ILFree(parent);
+        for f in fulls {
+            ILFree(f);
+        }
+    }
+}
