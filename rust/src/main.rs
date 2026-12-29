@@ -17,6 +17,7 @@ mod calc;
 mod clockapp;
 mod controlcenter;
 mod dblclick;
+mod equipo;
 mod desktopmenu;
 mod finder;
 mod focus;
@@ -276,6 +277,7 @@ fn main() {
         windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
         dblclick::sync(); // doble clic para minimizar (si lo prendiste)
         sysctl::refresh_for_power(); // pantalla a 60 Hz si la laptop esta con bateria
+        equipo::apply_power(); // laptop con cargador: maximo rendimiento
         taskbar::hide();
         gamemode::fix_leftover();
         focus::fix_leftover();
@@ -1845,6 +1847,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             menubar::destroy();
             macbuttons::shutdown(); // las ventanas vuelven a tener sus bordes de Windows
             gamemode::shutdown();
+            equipo::restore_power(); // el modo de energia como lo tenias
             let mut abd = appbar_data(hwnd);
             SHAppBarMessage(ABM_REMOVE, &mut abd);
             if let Some(hooks) = with_app(|a| std::mem::take(&mut a.hooks)) {

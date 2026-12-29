@@ -663,6 +663,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
             if wp == 0x000A {
                 // se conecto o desconecto el cargador
                 crate::sysctl::refresh_for_power();
+                crate::equipo::apply_power();
             }
             1
         }

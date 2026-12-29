@@ -27,6 +27,7 @@ enum Act {
     Light,
     DblClick,
     AltTab(&'static str, bool),
+    Power,
 }
 
 #[derive(Clone, Copy)]
@@ -50,6 +51,10 @@ enum Btn {
 
 enum RowK {
     Toggle(&'static str, &'static str, Act),
+    /// caracteristicas de la compu ("Tu equipo")
+    Machine,
+    /// recomendaciones para que vaya mas rapido ("Tu equipo")
+    Tips,
     Sizes,
     Buttons(&'static [(&'static str, Btn)]),
 }
@@ -114,13 +119,19 @@ const SECTIONS: &[Section] = &[
         ],
     },
     Section {
+        name: "Tu equipo",
+        glyph: '\u{E950}',
+        rows: &[RowK::Machine, RowK::Tips],
+    },
+    Section {
         name: "Juegos y rendimiento",
         glyph: '\u{E7FC}',
         rows: &[
-            RowK::Toggle("Modo juego", "El juego primero; con cargador, alto rendimiento.", Act::GameMode),
+            RowK::Toggle("Modo juego", "", Act::GameMode),
             RowK::Buttons(&[("Turbo al jugar…", Btn::Turbo), ("Mis juegos…", Btn::MyGames), ("Servicios de Windows…", Btn::Services)]),
-            RowK::Toggle("App Nap con batería", "Las apps que no usas gastan menos.", Act::Opt(12, "app_nap", true)),
-            RowK::Toggle("Pantalla a 60 Hz con batería", "En laptop: ahorra mucha energía; con cargador, la máxima.", Act::Flag("pantalla_60hz_bateria", true)),
+            RowK::Toggle("App Nap con batería", "", Act::Opt(12, "app_nap", true)),
+            RowK::Toggle("Pantalla a 60 Hz con batería", "Ahorra mucha energía; con cargador, la máxima.", Act::Flag("pantalla_60hz_bateria", true)),
+            RowK::Toggle("Más potencia con el cargador", "Máximo rendimiento al conectarla; al quitarla, como estaba.", Act::Power),
             RowK::Toggle("Avisarme si una app gasta mucho", "Si se queda gastando procesador un rato.", Act::Flag("avisos_apps", true)),
             RowK::Toggle("Limpiar temporales cada semana", "Borra la basura vieja que dejan las apps.", Act::Flag("limpieza_semanal", true)),
             RowK::Buttons(&[("Monitor de Actividad", Btn::Activity), ("Optimizar…", Btn::Optimize)]),
@@ -155,6 +166,7 @@ enum Hit {
     Row(usize),
     Size(usize),
     Button(Btn),
+    Tip(usize),
 }
 
 impl PartialEq for Btn {
@@ -237,7 +249,29 @@ fn is_on(a: Act) -> bool {
         Act::Light => light_file().exists(),
         Act::DblClick => crate::dblclick::enabled(),
         Act::AltTab(k, def) => util::setting(k, def),
+        Act::Power => util::setting("potencia_cargador", true),
     }
+}
+
+/// las opciones de bateria solo salen en laptop
+fn row_visible(row: &RowK, laptop: bool) -> bool {
+    match row {
+        RowK::Toggle(_, _, Act::Opt(_, "app_nap", _)) | RowK::Toggle(_, _, Act::Flag("pantalla_60hz_bateria", _)) | RowK::Toggle(_, _, Act::Power) => laptop,
+        _ => true,
+    }
+}
+
+fn desc_for(act: Act, desc: &'static str, laptop: bool) -> &'static str {
+    match act {
+        Act::GameMode if laptop => "El juego primero; con cargador, alto rendimiento.",
+        Act::GameMode => "El juego primero, con alto rendimiento.",
+        Act::Opt(_, "app_nap", _) => "Con batería, las apps que no usas gastan menos.",
+        _ => desc,
+    }
+}
+
+fn is_equipo(section: usize) -> bool {
+    SECTIONS.get(section).map(|s| s.name == "Tu equipo").unwrap_or(false)
 }
 
 fn light_file() -> std::path::PathBuf {
@@ -324,6 +358,10 @@ fn toggle(a: Act) {
             util::set_setting(k, !util::setting(k, def));
             crate::switcher::apply_setting();
         }
+        Act::Power => {
+            util::set_setting("potencia_cargador", !util::setting("potencia_cargador", true));
+            crate::equipo::apply_power();
+        }
     }
 }
 
@@ -398,25 +436,88 @@ fn draw() {
         let mut y = top + 18.0 * d;
         text::draw(pm, Face::Semibold, sec.name, x0, y + 18.0 * d, 20.0 * d, th.fg);
         y += 40.0 * d;
+        let laptop = crate::equipo::is_laptop();
+        // lo de "Tu equipo" se calcula aparte; mientras, sale "Revisando…"
+        let (lines, tips): (Vec<(String, String)>, Vec<(String, String, crate::equipo::TipAct)>) = if is_equipo(s.section) {
+            crate::equipo::with_data(|dt| {
+                let i = &dt.info;
+                let mut l = vec![("Tipo".to_string(), if i.laptop { "Laptop".to_string() } else { "PC de escritorio".to_string() })];
+                l.push(("Procesador".into(), format!("{} · {} núcleos", i.cpu, i.cores)));
+                l.push(("Memoria".into(), format!("{} · {} en uso", crate::equipo::fmt_gb(i.ram), crate::equipo::fmt_gb(i.ram_used))));
+                if !i.gpus.is_empty() {
+                    l.push(("Gráficos".into(), i.gpus.join(" · ")));
+                }
+                if i.disk.1 > 0 {
+                    l.push(("Disco C".into(), format!("{} libres de {}", crate::equipo::fmt_gb(i.disk.0), crate::equipo::fmt_gb(i.disk.1))));
+                }
+                let mode = if i.mode.is_empty() { String::new() } else { format!(" · {}", i.mode) };
+                if i.laptop {
+                    let src = if i.plugged { "Con cargador".to_string() } else { format!("Con batería ({}%)", i.battery) };
+                    l.push(("Energía".into(), format!("{}{}", src, mode)));
+                } else if !i.mode.is_empty() {
+                    l.push(("Energía".into(), i.mode.clone()));
+                }
+                (l, dt.tips.iter().map(|t| (t.title.clone(), t.desc.clone(), t.act)).collect())
+            })
+            .unwrap_or_else(|| (vec![("Revisando tu compu…".into(), String::new())], Vec::new()))
+        } else {
+            (Vec::new(), Vec::new())
+        };
         // las filas van en una tarjeta, como en Mac
         let row_h = |r: &RowK| match r {
             RowK::Toggle(..) => 58.0 * d,
             RowK::Sizes => 58.0 * d,
             RowK::Buttons(_) => 50.0 * d,
+            RowK::Machine => lines.len() as f32 * 26.0 * d + 16.0 * d,
+            RowK::Tips => 34.0 * d + tips.len().max(1) as f32 * 56.0 * d,
         };
-        let card_h: f32 = sec.rows.iter().map(row_h).sum();
+        let visible: Vec<usize> = (0..sec.rows.len()).filter(|&i| row_visible(&sec.rows[i], laptop)).collect();
+        let card_h: f32 = visible.iter().map(|&i| row_h(&sec.rows[i])).sum();
         render::fill_rounded(pm, (x0 - 4.0 * d, y, cw + 8.0 * d, card_h), 10.0 * d, if light { [0, 0, 0, 10] } else { [255, 255, 255, 12] });
-        for (i, row) in sec.rows.iter().enumerate() {
+        for (n, &i) in visible.iter().enumerate() {
+            let row = &sec.rows[i];
             let rh = row_h(row);
             match row {
                 RowK::Toggle(title, desc, act) => {
+                    let desc = desc_for(*act, desc, laptop);
                     let sw_x = x0 + cw - 50.0 * d;
                     let tw = sw_x - x0 - 24.0 * d;
                     text::draw(pm, Face::Regular, &text::ellipsize(Face::Regular, title, 13.5 * d, tw), x0 + 12.0 * d, y + 25.0 * d, 13.5 * d, th.fg);
                     text::draw(pm, Face::Regular, &text::ellipsize(Face::Regular, desc, 11.5 * d, tw), x0 + 12.0 * d, y + 43.0 * d, 11.5 * d, th.dim);
-                    let r = macwin::switch(pm, sw_x, y + (rh - 22.0 * d) / 2.0, is_on(*act), d, light);
+                    macwin::switch(pm, sw_x, y + (rh - 22.0 * d) / 2.0, is_on(*act), d, light);
                     hits.push(((x0, y, cw, rh), Hit::Row(i)));
-                    let _ = r;
+                }
+                RowK::Machine => {
+                    let label_w = 96.0 * d;
+                    let mut ly = y + 8.0 * d;
+                    for (k, v) in &lines {
+                        text::draw_mid(pm, Face::Regular, k, x0 + 12.0 * d, ly, 26.0 * d, 12.5 * d, if v.is_empty() { th.fg } else { th.dim });
+                        let vw = cw - label_w - 24.0 * d;
+                        text::draw_mid(pm, Face::Regular, &text::ellipsize(Face::Regular, v, 12.5 * d, vw), x0 + 12.0 * d + label_w, ly, 26.0 * d, 12.5 * d, th.fg);
+                        ly += 26.0 * d;
+                    }
+                }
+                RowK::Tips => {
+                    text::draw(pm, Face::Semibold, "Para que vaya más rápido", x0 + 12.0 * d, y + 22.0 * d, 13.0 * d, th.fg);
+                    let rr = macwin::button_right(pm, x0 + cw - 12.0 * d, y + 6.0 * d, "Revisar de nuevo", d, false, light);
+                    hits.push((rr, Hit::Tip(usize::MAX)));
+                    let mut ty = y + 34.0 * d;
+                    if tips.is_empty() {
+                        text::draw(pm, Face::Regular, "Revisando…", x0 + 12.0 * d, ty + 30.0 * d, 12.5 * d, th.dim);
+                    }
+                    for (k, (title, desc, act)) in tips.iter().enumerate() {
+                        render::fill_rect(pm, (x0 + 12.0 * d, ty, cw - 16.0 * d, 1.0), th.edge);
+                        let label = act.label();
+                        let bw = if label.is_empty() { 0.0 } else { macwin::button_w(label, d) + 12.0 * d };
+                        let tw = cw - 36.0 * d - bw;
+                        text::draw(pm, Face::Regular, &text::ellipsize(Face::Regular, title, 13.0 * d, tw), x0 + 12.0 * d, ty + 24.0 * d, 13.0 * d, th.fg);
+                        text::draw(pm, Face::Regular, &text::ellipsize(Face::Regular, desc, 11.5 * d, tw), x0 + 12.0 * d, ty + 42.0 * d, 11.5 * d, th.dim);
+                        if !label.is_empty() {
+                            let r = macwin::button_right(pm, x0 + cw - 12.0 * d, ty + (56.0 * d - 28.0 * d) / 2.0, label, d, false, light);
+                            hits.push((r, Hit::Tip(k)));
+                        }
+                        ty += 56.0 * d;
+                    }
                 }
                 RowK::Sizes => {
                     text::draw(pm, Face::Regular, "Tamaño de los iconos", x0 + 12.0 * d, y + 25.0 * d, 13.5 * d, th.fg);
@@ -447,7 +548,7 @@ fn draw() {
                     }
                 }
             }
-            if i + 1 < sec.rows.len() {
+            if n + 1 < visible.len() {
                 render::fill_rect(pm, (x0 + 12.0 * d, y + rh - 1.0, cw - 16.0 * d, 1.0), th.edge);
             }
             y += rh;
@@ -462,6 +563,29 @@ fn click(h: Hit) {
         Hit::Close => close(),
         Hit::Section(i) => {
             with(|s| s.section = i);
+            if is_equipo(i) {
+                if let Some(h) = with(|s| s.hwnd) {
+                    crate::equipo::request(h, false);
+                }
+            }
+        }
+        Hit::Tip(k) => {
+            use crate::equipo::TipAct;
+            let act = if k == usize::MAX { None } else { crate::equipo::with_data(|dt| dt.tips.get(k).map(|t| t.act)).flatten() };
+            match act {
+                Some(TipAct::Optimize) => crate::optimize::open(),
+                Some(TipAct::Activity) => crate::activity::open(),
+                Some(TipAct::CablePower) => {
+                    util::set_setting("potencia_cargador", true);
+                    crate::equipo::apply_power();
+                }
+                Some(TipAct::Balanced) => crate::equipo::set_balanced(),
+                Some(TipAct::Light) => set_light(true),
+                _ => {}
+            }
+            if let Some(h) = with(|s| s.hwnd) {
+                crate::equipo::request(h, true);
+            }
         }
         Hit::Row(i) => {
             let sec = with(|s| s.section).unwrap_or(0);
@@ -523,6 +647,9 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
         WM_ACTIVATE => {
             // al volver a la ventana, los interruptores muestran como esta todo ahorita
             if wp & 0xFFFF != 0 {
+                if with(|s| is_equipo(s.section)).unwrap_or(false) {
+                    crate::equipo::request(hwnd, false);
+                }
                 draw();
             }
             0
@@ -539,6 +666,10 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
                 }
                 _ => {}
             }
+            0
+        }
+        crate::equipo::WM_EQUIPO_READY => {
+            draw();
             0
         }
         WM_DPICHANGED => 0,

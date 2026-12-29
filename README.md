@@ -180,6 +180,7 @@ Va por partes:
 14. **Ya está:** ventana **Ajustes de MacDock** con interruptores; arrastrar los iconos anclados para reordenarlos; soltar archivos en el dock (Papelera, una app, Descargas) o un programa para anclarlo; numerito de descargas nuevas; Mis juegos; Modo ligero.
 15. **Ya está:** pilas como en el clásico (por fecha, miniaturas, buscador, carpetas, vista rápida y arrastrar archivos) y pila de Escritorio; rebote, minimizar con animación y vistas previas (opcionales); "Cerrar app" en el Monitor de Actividad; » en la barra para las apps que no caben; apagar Docker y WSL desde el dock.
 16. **Ya está:** música con portada (función oficial de Windows), vista rápida con los visores de Windows (PDF, Office, texto y código), Monitor de Actividad con resumen y procesos por app, Finder que ordena, abre terminal, se actualiza solo y arrastra archivos, Spotlight con archivos, Launchpad con fondo desenfocado y páginas arrastrando, apps fijadas en la barra de Windows aparecen en el dock, widgets alineados, Ctrl+Alt+Tab de Windows, pantalla a 60 Hz con batería y doble clic para minimizar (opcional).
+17. **Ya está:** sección "Tu equipo" en Ajustes: si es laptop o PC de escritorio, sus características y recomendaciones para que vaya más rápido. En PC de escritorio se esconden las opciones de batería; en laptop, máximo rendimiento al conectar el cargador y el modo de antes al desconectarlo.
 
 Usa las mismas apps ancladas que el clásico, así que al cambiar no tienes que acomodar nada otra vez.
 

@@ -85,6 +85,11 @@ fn set_startup(a: &StartupApp, on: bool) {
     util::reg_set_binary(a.approved_key, &a.value, &data);
 }
 
+/// cuantas apps se abren solas al prender (para las recomendaciones de "Tu equipo")
+pub fn startup_on_count() -> usize {
+    startup_apps().iter().filter(|a| a.on).count()
+}
+
 // ---------- archivos temporales ----------
 
 fn temp_dirs() -> Vec<PathBuf> {
@@ -136,11 +141,16 @@ fn clean_dir(p: &Path, older: Duration, depth: u32) -> u64 {
     freed
 }
 
+/// cuanto ocupan los temporales
+pub fn temp_size() -> u64 {
+    temp_dirs().iter().map(|d| dir_size(d, 0)).sum()
+}
+
 fn clean_temp(older: Duration) -> u64 {
     temp_dirs().iter().map(|d| clean_dir(d, older, 0)).sum()
 }
 
-fn disk_c() -> (u64, u64) {
+pub fn disk_c() -> (u64, u64) {
     unsafe {
         let (mut free, mut total, mut tf) = (0u64, 0u64, 0u64);
         if GetDiskFreeSpaceExW(util::wide("C:\\").as_ptr(), &mut free, &mut total, &mut tf) != 0 {
