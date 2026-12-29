@@ -466,6 +466,64 @@ fn preview_for(hv: Option<usize>) {
     preview::target(req);
 }
 
+// ---------- Docker / WSL ----------
+
+/// su maquina virtual sigue gastando memoria y bateria aunque cierres la ventana de Docker
+fn docker_running() -> bool {
+    ["vmmem", "vmmemWSL", "Docker Desktop.exe", "com.docker.backend.exe", "wslservice.exe"].iter().any(|n| util::process_running(n))
+}
+
+fn pids_named(names: &[&str]) -> Vec<u32> {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    let mut out = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap.is_null() || snap as isize == -1 {
+            return out;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        if Process32FirstW(snap, &mut e) != 0 {
+            loop {
+                let n = util::from_wide(&e.szExeFile);
+                if names.iter().any(|x| n.eq_ignore_ascii_case(x)) {
+                    out.push(e.th32ProcessID);
+                }
+                if Process32NextW(snap, &mut e) == 0 {
+                    break;
+                }
+            }
+        }
+        windows_sys::Win32::Foundation::CloseHandle(snap);
+    }
+    out
+}
+
+fn stop_docker(hwnd: HWND) {
+    if !ui::confirm(hwnd, "Se cerrará Docker Desktop y se apagará WSL (sus contenedores se detienen).\n\nGuarda lo que tengas corriendo ahí. ¿Continuar?") {
+        return;
+    }
+    std::thread::spawn(|| {
+        // sin ventana negra
+        fn hidden(cmd: &mut std::process::Command) -> &mut std::process::Command {
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
+            cmd
+        }
+        let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+        let docker = format!(r"{}\Docker\Docker\resources\bin\docker.exe", pf);
+        if std::path::Path::new(&docker).exists() {
+            let _ = hidden(std::process::Command::new(&docker).args(["desktop", "stop"])).status();
+        }
+        procs::kill(&pids_named(&["Docker Desktop.exe", "com.docker.backend.exe", "com.docker.build.exe"]));
+        let _ = hidden(std::process::Command::new("wsl.exe").arg("--shutdown")).status();
+        util::log("Docker y WSL apagados");
+    });
+}
+
 fn is_pinned(i: &Item) -> bool {
     matches!(i.pin, Pin::Lnk(_) | Pin::Extra(_))
 }
@@ -1226,6 +1284,7 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
     const ACTIVITY: usize = 26;
     const TURBO: usize = 61;
     const SETTINGS: usize = 62;
+    const DOCKER: usize = 63;
     const GAME: usize = 27;
     const OPTIMIZE: usize = 28;
     const FOCUS: usize = 29;
@@ -1272,6 +1331,9 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
         items.push(Sep);
     }
     // menu corto: lo demas esta en la ventana de Ajustes (con interruptores)
+    if docker_running() {
+        items.push(Item(DOCKER, "Apagar Docker y WSL (libera memoria)"));
+    }
     items.push(Item(SETTINGS, "Ajustes de MacDock…"));
     items.push(Item(ACTIVITY, "Monitor de Actividad"));
     items.push(Item(FINDER, "Finder"));
@@ -1314,6 +1376,7 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
             TURBO => turbo::open(),
             OPTIONS => dock_options(hwnd),
             SETTINGS => settings::open(),
+            DOCKER => stop_docker(hwnd),
             FINDER => finder::open(None),
             MAC_APPS => {
                 let (x, y) = ui::cursor();

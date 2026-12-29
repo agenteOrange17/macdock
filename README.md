@@ -178,6 +178,7 @@ Va por partes:
 12. **Ya está:** turbo al jugar: las apps que dejaste abiertas de fondo van en modo eficiencia y sueltan memoria para el juego (nunca las que suenan, los launchers ni los programas de teclado y mouse), y, si lo activas en Servicios, se pausan la búsqueda, las actualizaciones y las descargas de fondo de Windows mientras juegas. Todo regresa solo al terminar. En **Turbo al jugar…** (clic derecho en el dock o Spotlight) eliges para cada app abierta si se frena, se deja normal o se cierra al empezar a jugar.
 13. **Ya está:** los fondos de MacDock (aurora, universo pixel, ciudad neón, azotea con gato y ciudad con montaña) los dibuja la versión Rust por sí misma, con sus 4 versiones según la hora, igual que el clásico; y "Volver a mi fondo anterior".
 14. **Ya está:** ventana **Ajustes de MacDock** con interruptores; arrastrar los iconos anclados para reordenarlos; soltar archivos en el dock (Papelera, una app, Descargas) o un programa para anclarlo; numerito de descargas nuevas; Mis juegos; Modo ligero.
+15. **Ya está:** pilas como en el clásico (por fecha, miniaturas, buscador, carpetas, vista rápida y arrastrar archivos) y pila de Escritorio; rebote, minimizar con animación y vistas previas (opcionales); "Cerrar app" en el Monitor de Actividad; » en la barra para las apps que no caben; apagar Docker y WSL desde el dock.
 
 Usa las mismas apps ancladas que el clásico, así que al cambiar no tienes que acomodar nada otra vez.
 

@@ -33,6 +33,7 @@ enum Hit {
     Control,
     Focus,
     Tray(usize),
+    TrayMore(usize), // » con las que no cupieron (de la 0 a esta)
 }
 
 struct BarWin {
@@ -398,10 +399,19 @@ fn draw_one(b: &mut BarWin, app_name: &str, title: &str, light: bool, net: (bool
 
     // apps en segundo plano (bandeja), de un solo color como en Mac
     let tsz = 16.0 * s;
-    for (i, t) in tray.iter().enumerate().rev() {
-        if rx - x < 200.0 * s {
-            break; // ya no cabe
-        }
+    let slot_w = tsz + 12.0 * s;
+    // cuantas caben (dejando lugar para el nombre de la app y, si no caben todas, para »)
+    let room = ((rx - x - 200.0 * s) / slot_w).floor().max(0.0) as usize;
+    let fit = if tray.len() <= room { tray.len() } else { room.saturating_sub(1) };
+    if fit < tray.len() {
+        let hidden = tray.len() - fit; // las de la izquierda (las mas viejas) van en »
+        let slot = tsz + 8.0 * s;
+        rx -= slot;
+        text::draw_centered(pm, Face::Semibold, '»', rx + slot / 2.0, hf / 2.0, 15.0 * s, th.fg);
+        hits.push(((rx - 2.0 * s, 0.0, slot + 4.0 * s, hf), Hit::TrayMore(hidden - 1)));
+        rx -= 4.0 * s;
+    }
+    for (i, t) in tray.iter().enumerate().rev().take(fit) {
         let slot = tsz + 8.0 * s;
         rx -= slot;
         let r = (rx + (slot - tsz) / 2.0, (hf - tsz) / 2.0, tsz, tsz);
@@ -596,6 +606,15 @@ fn click(hwnd: HWND, x: f32) {
         Hit::Net | Hit::Volume | Hit::Battery | Hit::Control => crate::controlcenter::toggle(right, my),
         Hit::Focus => crate::focus::open(),
         Hit::Tray(i) => tray_menu(hwnd, i, mx, my),
+        Hit::TrayMore(last) => {
+            // menu con las que no cupieron; al elegir una sale su menu de siempre
+            let names: Vec<String> = with(|b| b.tray.iter().take(last + 1).map(|t| t.name.clone()).collect()).unwrap_or_default();
+            let items: Vec<MenuItem> = names.iter().enumerate().map(|(k, n)| MenuItem::Item(k + 1, n.as_str())).collect();
+            let picked = ui::popup(hwnd, &items, mx, my, true);
+            if picked > 0 {
+                tray_menu(hwnd, picked - 1, mx, my);
+            }
+        }
         Hit::Theme => {
             // se cambia en otro hilo: avisarle a todas las ventanas puede tardar
             std::thread::spawn(move || util::set_light_theme(!light));

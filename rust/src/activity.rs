@@ -42,6 +42,7 @@ struct Am {
     rows: Vec<((f32, f32, f32, f32), String)>,
     tabs: [(f32, f32, f32, f32); 2],
     kill_btn: (f32, f32, f32, f32),
+    quit_btn: (f32, f32, f32, f32), // "Cerrar app": como darle a la X (pregunta si hay algo sin guardar)
     close_btn: (f32, f32, f32, f32),
     hover_lights: bool,
     margin: f32,
@@ -78,7 +79,7 @@ pub fn open() {
             AM.with(|b| {
                 *b.borrow_mut() = Some(Am {
                     hwnd: h, open: false, sampler: Sampler::new(), groups: Vec::new(), sort: Sort::Mem, sel: None, scroll: 0, icons: HashMap::new(),
-                    surface: None, pos: (0, 0), size: (0.0, 0.0), rows: Vec::new(), tabs: [(0.0, 0.0, 0.0, 0.0); 2], kill_btn: (0.0, 0.0, 0.0, 0.0),
+                    surface: None, pos: (0, 0), size: (0.0, 0.0), rows: Vec::new(), tabs: [(0.0, 0.0, 0.0, 0.0); 2], kill_btn: (0.0, 0.0, 0.0, 0.0), quit_btn: (0.0, 0.0, 0.0, 0.0),
                     close_btn: (0.0, 0.0, 0.0, 0.0), hover_lights: false, margin: 0.0,
                     sys_last: None, cpu: 0.0, mem: 0.0, cpu_shown: 0.0, mem_shown: 0.0,
                 })
@@ -263,6 +264,12 @@ fn draw() {
         render::fill_rounded(pm, kb, 7.0 * d, if can_kill { [255, 59, 48, 255] } else if light { [0, 0, 0, 18] } else { [255, 255, 255, 22] });
         text::draw_mid(pm, Face::Regular, kl, kb.0 + 12.0 * d, kb.1, kb.3, 12.5 * d, if can_kill { [255, 255, 255, 255] } else { th.dim });
         a.kill_btn = kb;
+        let ql = "Cerrar app";
+        let qw = text::measure(Face::Regular, ql, 12.5 * d) + 24.0 * d;
+        let qb = (kb.0 - qw - 8.0 * d, kb.1, qw, kb.3);
+        render::fill_rounded(pm, qb, 7.0 * d, if can_kill { th.select } else if light { [0, 0, 0, 18] } else { [255, 255, 255, 22] });
+        text::draw_mid(pm, Face::Regular, ql, qb.0 + 12.0 * d, qb.1, qb.3, 12.5 * d, if can_kill { [255, 255, 255, 255] } else { th.dim });
+        a.quit_btn = qb;
 
         // encabezados
         let hy = m + bar_h;
@@ -397,6 +404,24 @@ fn force_quit() {
     }
 }
 
+/// cerrar la app con calma: se le pide a cada ventana que se cierre (si hay algo sin guardar, la app pregunta)
+fn quit_app() {
+    let Some((pids, crit)) = with(|a| {
+        let g = a.groups.iter().find(|g| Some(&g.key) == a.sel.as_ref())?;
+        Some((g.pids.clone(), procs::is_critical(g)))
+    })
+    .flatten() else { return };
+    if crit {
+        return;
+    }
+    let set: std::collections::HashSet<u32> = pids.into_iter().collect();
+    for w in crate::winlist::app_windows_all() {
+        if set.contains(&util::window_pid(w.hwnd)) {
+            unsafe { PostMessageW(w.hwnd, WM_CLOSE, 0, 0) };
+        }
+    }
+}
+
 unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     match msg {
         WM_NCHITTEST => {
@@ -405,7 +430,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
             let r = with(|a| {
                 let (x, y) = (sx - a.pos.0 as f32, sy - a.pos.1 as f32);
                 let in_bar = y >= a.margin && y <= a.margin + 52.0 * ui::dpi_of(a.hwnd) && x >= a.margin && x <= a.margin + a.size.0;
-                let on_ctrl = inside(a.close_btn, x, y) || a.tabs.iter().any(|t| inside(*t, x, y)) || inside(a.kill_btn, x, y);
+                let on_ctrl = inside(a.close_btn, x, y) || a.tabs.iter().any(|t| inside(*t, x, y)) || inside(a.kill_btn, x, y) || inside(a.quit_btn, x, y);
                 in_bar && !on_ctrl
             })
             .unwrap_or(false);
@@ -434,12 +459,13 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
         }
         WM_LBUTTONUP => {
             let (x, y) = ui::lparam_xy(lp);
-            enum Act { Close, Tab(Sort), Kill, Row(String), Nothing }
+            enum Act { Close, Tab(Sort), Kill, Quit, Row(String), Nothing }
             let act = with(|a| {
                 if inside(a.close_btn, x, y) { return Act::Close; }
                 if inside(a.tabs[0], x, y) { return Act::Tab(Sort::Mem); }
                 if inside(a.tabs[1], x, y) { return Act::Tab(Sort::Cpu); }
                 if inside(a.kill_btn, x, y) { return Act::Kill; }
+                if inside(a.quit_btn, x, y) { return Act::Quit; }
                 a.rows.iter().find(|(r, _)| inside(*r, x, y)).map(|(_, k)| Act::Row(k.clone())).unwrap_or(Act::Nothing)
             })
             .unwrap_or(Act::Nothing);
@@ -451,6 +477,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
                     draw();
                 }
                 Act::Kill => force_quit(),
+                Act::Quit => quit_app(),
                 Act::Row(k) => {
                     with(|a| a.sel = Some(k));
                     draw();
