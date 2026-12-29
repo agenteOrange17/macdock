@@ -304,7 +304,7 @@ fn redraw_one(hwnd: HWND, force: bool) {
         let bat = if kind == "battery" { sysinfo::battery() } else { None };
         let cpu = if kind == "system" { cpu_now(w) } else { 0.0 };
         let mem = if kind == "system" { procs::memory() } else { (0, 0) };
-        let music = if kind == "music" { sysctl::now_playing() } else { None };
+        let music = if kind == "music" { crate::media::current() } else { None };
         let focus = if kind == "focus" { crate::focus::status() } else { None };
         let notes = if kind == "notes" { notes_text() } else { String::new() };
         let key = match kind {
@@ -312,7 +312,7 @@ fn redraw_one(hwnd: HWND, force: bool) {
             "calendar" => format!("{}-{}-{}", t.wYear, t.wMonth, t.wDay),
             "battery" => format!("{:?}", bat.as_ref().map(|b| (b.pct, b.plugged))),
             "system" => format!("{:.0}|{}", cpu, mem.0 / (64 * 1024 * 1024)),
-            "music" => format!("{:?}", music.as_ref().map(|m| (m.title.clone(), m.artist.clone()))),
+            "music" => format!("{:?}", music.as_ref().map(|m| (m.title.clone(), m.artist.clone(), m.playing, m.cover.is_some()))),
             "focus" => format!("{:?}", focus),
             _ => notes.clone(),
         } + if light { "|c" } else { "|o" };
@@ -435,8 +435,7 @@ fn redraw_one(hwnd: HWND, force: bool) {
             }
             "music" => {
                 let art = (x0 + 16.0 * s, y0 + 16.0 * s, 64.0 * s, 64.0 * s);
-                render::fill_rounded(pm, art, 12.0 * s, [255, 55, 95, 255]);
-                text::draw_centered(pm, Face::Icons, '\u{E8D6}', art.0 + art.2 / 2.0, art.1 + art.3 / 2.0, 24.0 * s, [255, 255, 255, 255]);
+                render::music_art(pm, art, music.as_ref().and_then(|m| m.cover.as_ref()), 12.0 * s, 24.0 * s);
                 let tx = art.0 + art.2 + 14.0 * s;
                 let tmax = x0 + cw - tx - 14.0 * s;
                 let (t1, t2) = match &music {
@@ -445,7 +444,7 @@ fn redraw_one(hwnd: HWND, force: bool) {
                 };
                 text::draw(pm, Face::Semibold, &text::ellipsize(Face::Semibold, &t1, 15.0 * s, tmax), tx, y0 + 44.0 * s, 15.0 * s, th.fg);
                 text::draw(pm, Face::Regular, &text::ellipsize(Face::Regular, &t2, 12.5 * s, tmax), tx, y0 + 64.0 * s, 12.5 * s, th.dim);
-                let playing = music.is_some();
+                let playing = music.as_ref().map(|m| m.playing).unwrap_or(false);
                 let bw = 46.0 * s;
                 let bx0 = x0 + (cw - bw * 3.0) / 2.0;
                 for (k, g) in ['\u{E892}', if playing { '\u{E769}' } else { '\u{E768}' }, '\u{E893}'].iter().enumerate() {

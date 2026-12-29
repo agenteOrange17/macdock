@@ -212,6 +212,27 @@ impl Drop for Surface {
     }
 }
 
+/// cuadro de la musica: la portada (redondeada) o, si no hay, la notita en rosa
+pub fn music_art(pm: &mut tiny_skia::Pixmap, art: (f32, f32, f32, f32), cover: Option<&tiny_skia::Pixmap>, radius: f32, glyph_px: f32) {
+    match cover {
+        Some(px) => {
+            let Some(path) = rounded(art.0, art.1, art.2, art.3, radius) else { return };
+            let Some(mut mask) = tiny_skia::Mask::new(pm.width(), pm.height()) else { return };
+            mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+            // la portada llena el cuadro (recortando lo que sobre si no es cuadrada)
+            let k = (art.2 / px.width() as f32).max(art.3 / px.height() as f32);
+            let (w, h) = (px.width() as f32 * k, px.height() as f32 * k);
+            let t = Transform::from_row(k, 0.0, 0.0, k, art.0 + (art.2 - w) / 2.0, art.1 + (art.3 - h) / 2.0);
+            let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
+            pm.draw_pixmap(0, 0, px.as_ref(), &paint, t, Some(&mask));
+        }
+        None => {
+            fill_rounded(pm, art, radius, [255, 55, 95, 255]);
+            crate::text::draw_centered(pm, crate::text::Face::Icons, '\u{E8D6}', art.0 + art.2 / 2.0, art.1 + art.3 / 2.0, glyph_px, [255, 255, 255, 255]);
+        }
+    }
+}
+
 pub fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     let r = r.min(w / 2.0).min(h / 2.0);
     let k = 0.5523 * r; // curva de circulo

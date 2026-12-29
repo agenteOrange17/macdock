@@ -43,7 +43,7 @@ struct Cc {
     volume: f32,
     muted: bool,
     bright: Option<f32>,
-    music: Option<sysctl::NowPlaying>,
+    music: Option<crate::media::NowPlaying>,
     hits: Vec<((f32, f32, f32, f32), Hit)>,
     drag: Option<Hit>,
     surface: Option<Surface>,
@@ -92,7 +92,7 @@ pub fn toggle(right: i32, top: i32) {
         let (v, m) = sysctl::volume();
         c.volume = v;
         c.muted = m;
-        c.music = sysctl::now_playing();
+        c.music = crate::media::current();
     });
     // el brillo puede tardar (los monitores contestan lento): se pide aparte
     let h = hwnd as usize;
@@ -234,8 +234,7 @@ fn draw() {
         let card = (x0, y, cw, music_h);
         render::fill_rounded(pm, card, 12.0 * d, cb);
         let art = (x0 + 10.0 * d, y + 10.0 * d, music_h - 20.0 * d, music_h - 20.0 * d);
-        render::fill_rounded(pm, art, 8.0 * d, [255, 55, 95, 255]);
-        text::draw_centered(pm, Face::Icons, '\u{E8D6}', art.0 + art.2 / 2.0, art.1 + art.3 / 2.0, 18.0 * d, [255, 255, 255, 255]);
+        render::music_art(pm, art, c.music.as_ref().and_then(|m| m.cover.as_ref()), 8.0 * d, 18.0 * d);
         let tx = art.0 + art.2 + 10.0 * d;
         let btn_w = 30.0 * d;
         let tmax = x0 + cw - tx - btn_w * 3.0 - 10.0 * d;
@@ -245,7 +244,7 @@ fn draw() {
         };
         text::draw(pm, Face::Semibold, &text::ellipsize(Face::Semibold, &t1, 13.0 * d, tmax), tx, y + music_h / 2.0 - 2.0 * d, 13.0 * d, th.fg);
         text::draw(pm, Face::Regular, &text::ellipsize(Face::Regular, &t2, 11.5 * d, tmax), tx, y + music_h / 2.0 + 14.0 * d, 11.5 * d, th.dim);
-        let playing = c.music.is_some();
+        let playing = c.music.as_ref().map(|m| m.playing).unwrap_or(false);
         for (i, (g, hit)) in [('\u{E892}', Hit::Prev), (if playing { '\u{E769}' } else { '\u{E768}' }, Hit::Play), ('\u{E893}', Hit::Next)].iter().enumerate() {
             let bx = x0 + cw - 10.0 * d - btn_w * (3 - i) as f32;
             text::draw_centered(pm, Face::Icons, *g, bx + btn_w / 2.0, y + music_h / 2.0, if *hit == Hit::Play { 17.0 } else { 14.0 } * d, th.fg);
@@ -387,7 +386,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
         }
         WM_TIMER if wp == TIMER_MUSIC => {
             SetTimer(hwnd, TIMER_MUSIC, 3000, None);
-            let mu = sysctl::now_playing();
+            let mu = crate::media::current();
             with(|c| c.music = mu);
             draw();
             0

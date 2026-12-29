@@ -881,7 +881,11 @@ fn toggle_quicklook() {
     })
     .flatten();
     if let Some((k, path)) = target {
-        // vista previa grande (fotos, videos, PDF...); si no tiene, el icono en grande
+        // PDF, Office, texto y codigo: con los visores de Windows en su propia ventana
+        if crate::quicklook::open(std::path::Path::new(&path)) {
+            return;
+        }
+        // fotos y videos: la miniatura grande
         let px = shell::thumbnail(&path, 1024).or_else(|| shell::image(&path, 256));
         with(|f| f.quicklook = Some((k, px)));
     }

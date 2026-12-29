@@ -472,6 +472,9 @@ fn toggle_quicklook() {
     })
     .flatten();
     if let Some((i, p)) = target {
+        if crate::quicklook::open(std::path::Path::new(&p)) {
+            return;
+        }
         let px = shell::thumbnail(&p, 768).or_else(|| shell::image(&p, 256));
         with(|s| s.quicklook = Some((i, px)));
     }
