@@ -14,6 +14,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use crate::procs::{self, Group, Sampler};
 use crate::render::{self, Surface};
 use crate::text::{self, Face};
+use crate::ui::MenuItem;
 use crate::{menu, shell, ui, util};
 
 const TIMER_SAMPLE: usize = 1;
@@ -357,8 +358,16 @@ fn draw() {
         donut(pm, mx, cy, r, a.mem_shown, track, th.fg, d);
         let tx = mx + r + 24.0 * d;
         text::draw(pm, Face::Semibold, "Memoria", tx, cy - 14.0 * d, 15.0 * d, th.fg);
-        text::draw(pm, Face::Regular, &format!("{} de {}", procs::fmt_bytes(used), procs::fmt_bytes(total)), tx, cy + 8.0 * d, 12.5 * d, th.dim);
-        text::draw(pm, Face::Regular, &format!("Libre: {}", procs::fmt_bytes(total.saturating_sub(used))), tx, cy + 26.0 * d, 12.5 * d, level_color(a.mem));
+        let tmax = m + pw - tx - 12.0 * d;
+        let l1 = format!("{} de {}", procs::fmt_bytes(used), procs::fmt_bytes(total));
+        text::draw(pm, Face::Regular, &text::ellipsize(Face::Regular, &l1, 12.0 * d, tmax), tx, cy + 8.0 * d, 12.0 * d, th.dim);
+        // resumen: lo que usan tus apps y lo que usa Windows (lo demas que esta ocupado)
+        let apps: u64 = a.groups.iter().filter(|g| !procs::is_critical(g)).map(|g| g.mem).sum::<u64>().min(used);
+        let l2 = format!("Apps {} · Windows {}", procs::fmt_bytes(apps), procs::fmt_bytes(used.saturating_sub(apps)));
+        text::draw(pm, Face::Regular, &text::ellipsize(Face::Regular, &l2, 12.0 * d, tmax), tx, cy + 25.0 * d, 12.0 * d, th.dim);
+        // presion de memoria, en palabras
+        let phrase = if a.mem < 70.0 { "Va bien" } else if a.mem < 85.0 { "Se está llenando" } else { "Está llena: cierra algo" };
+        text::draw(pm, Face::Semibold, phrase, tx, cy + 43.0 * d, 12.0 * d, level_color(a.mem));
         surf.show(a.hwnd, a.pos.0, a.pos.1);
         missing
     })
@@ -401,6 +410,41 @@ fn force_quit() {
         with(|a| a.groups = gs);
         sort();
         draw();
+    }
+}
+
+/// cada proceso de la app elegida (nombre, numero y memoria), con Cerrar y Forzar ahi mismo
+fn show_processes(hwnd: HWND) {
+    let Some((name, pids, crit)) = with(|a| {
+        let g = a.groups.iter().find(|g| Some(&g.key) == a.sel.as_ref())?;
+        Some((g.name.clone(), g.pids.clone(), procs::is_critical(g)))
+    })
+    .flatten() else { return };
+    let mut rows: Vec<(u64, String)> = pids
+        .iter()
+        .map(|&p| {
+            let file = std::path::Path::new(&util::process_path(p)).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "?".into());
+            let m = procs::pid_mem(p);
+            (m, format!("{}  ·  {}  ·  {}", file, p, procs::fmt_bytes(m)))
+        })
+        .collect();
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    rows.truncate(25);
+    let title = format!("{} ({} procesos)", name, pids.len());
+    let mut items: Vec<MenuItem> = vec![MenuItem::Disabled(&title), MenuItem::Sep];
+    for (_, r) in &rows {
+        items.push(MenuItem::Disabled(r.as_str()));
+    }
+    if !crit {
+        items.push(MenuItem::Sep);
+        items.push(MenuItem::Item(1, "Cerrar app"));
+        items.push(MenuItem::Item(2, "Forzar salida…"));
+    }
+    let (x, y) = ui::cursor();
+    match ui::popup(hwnd, &items, x, y, true) {
+        1 => quit_app(),
+        2 => force_quit(),
+        _ => {}
     }
 }
 
@@ -479,8 +523,13 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
                 Act::Kill => force_quit(),
                 Act::Quit => quit_app(),
                 Act::Row(k) => {
+                    // clic en la que ya estaba elegida: se ven sus procesos
+                    let again = with(|a| a.sel.as_deref() == Some(k.as_str())).unwrap_or(false);
                     with(|a| a.sel = Some(k));
                     draw();
+                    if again {
+                        show_processes(hwnd);
+                    }
                 }
                 Act::Nothing => {}
             }

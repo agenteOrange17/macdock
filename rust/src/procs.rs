@@ -138,6 +138,21 @@ pub fn memory() -> (u64, u64) {
     }
 }
 
+/// memoria de un solo proceso (para ver cada proceso de una app)
+pub fn pid_mem(pid: u32) -> u64 {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return 0;
+        }
+        let mut pmc: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let m = if K32GetProcessMemoryInfo(h, &mut pmc, pmc.cb) != 0 { pmc.WorkingSetSize as u64 } else { 0 };
+        CloseHandle(h);
+        m
+    }
+}
+
 pub fn is_critical(g: &Group) -> bool {
     let exe = std::path::Path::new(&g.key).file_name().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
     g.pids.iter().any(|&p| p <= 4 || p == crate::util::my_pid()) || CRITICAL.contains(&exe.as_str()) || exe == "explorer.exe"
