@@ -1608,6 +1608,56 @@ fn set_full_hidden(hwnd: HWND, hide: bool) {
 
 // ---------- avisos de Windows ----------
 
+thread_local! {
+    /// ultima ventana revisada y si estaba a pantalla completa
+    static LAST_FULL: std::cell::Cell<(usize, bool)> = const { std::cell::Cell::new((0, false)) };
+}
+
+/// programas que ponen una ventana encima un momento (capturas de pantalla): no cambian si hay pantalla completa
+fn is_overlay(hwnd: HWND) -> bool {
+    let path = util::process_path(util::window_pid(hwnd)).to_lowercase();
+    let file = std::path::Path::new(&path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    matches!(file.as_str(), "snippingtool.exe" | "screenclippinghost.exe" | "sharex.exe" | "lightshot.exe" | "greenshot.exe" | "screensketch.exe" | "powertoys.screenruler.exe")
+}
+
+/// revisa cada segundo la ventana activa: un video que pasa a pantalla completa (YouTube con F o doble clic)
+/// sigue siendo la misma ventana, asi que Windows no avisa nada
+fn fullscreen_poll(me: HWND) {
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_null() || is_overlay(fg) {
+        return;
+    }
+    let full = winlist::is_fullscreen(fg);
+    if LAST_FULL.with(|l| l.get()) != (fg as usize, full) {
+        apply_fullscreen(me, fg);
+    }
+}
+
+fn apply_fullscreen(me: HWND, hwnd: HWND) {
+    let full = winlist::is_fullscreen(hwnd);
+    LAST_FULL.with(|l| l.set((hwnd as usize, full)));
+    let on_dock_monitor = !full || same_rect(&ui::monitor_of(hwnd).rcMonitor, &monitor_rect());
+    set_full_hidden(me, full && on_dock_monitor);
+    // la barra de arriba de ese monitor tambien se quita, y Alt+Tab vuelve a ser el de Windows (para no sacarte del juego)
+    menubar::set_full_for(hwnd, full);
+    switcher::set_enabled(!full);
+    macbuttons::set_paused(full);
+    banner::set_quiet(full);
+    widgets::set_paused(full);
+    if full {
+        // a un juego se le da prioridad (a navegadores y reproductores de video no hace falta)
+        let pid = util::window_pid(hwnd);
+        let path = util::process_path(pid).to_lowercase();
+        let stem = std::path::Path::new(&path).file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+        let not_game = ["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "vlc", "mpc-hc64", "mpc-be64", "powerpnt", "explorer", "applicationframehost"];
+        if winlist::is_game_path(&path) || !not_game.contains(&stem.as_str()) {
+            gamemode::boost(pid);
+        }
+    } else {
+        gamemode::unboost();
+    }
+}
+
 unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, id_object: i32, id_child: i32, _t: u32, _ms: u32) {
     if id_object != OBJID_WINDOW || id_child != 0 {
         return;
@@ -1625,27 +1675,10 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
         return;
     }
     if event == EVENT_SYSTEM_FOREGROUND {
-        // juego o video a pantalla completa: el dock se quita del camino
-        let full = winlist::is_fullscreen(hwnd);
-        let on_dock_monitor = !full || same_rect(&ui::monitor_of(hwnd).rcMonitor, &monitor_rect());
-        set_full_hidden(me, full && on_dock_monitor);
-        // la barra de arriba de ese monitor tambien se quita, y Alt+Tab vuelve a ser el de Windows (para no sacarte del juego)
-        menubar::set_full_for(hwnd, full);
-        switcher::set_enabled(!full);
-        macbuttons::set_paused(full);
-        banner::set_quiet(full);
-        widgets::set_paused(full);
-        if full {
-            // a un juego se le da prioridad (a navegadores y reproductores de video no hace falta)
-            let pid = util::window_pid(hwnd);
-            let path = util::process_path(pid).to_lowercase();
-            let stem = std::path::Path::new(&path).file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
-            let not_game = ["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "vlc", "mpc-hc64", "mpc-be64", "powerpnt", "explorer", "applicationframehost"];
-            if winlist::is_game_path(&path) || !not_game.contains(&stem.as_str()) {
-                gamemode::boost(pid);
-            }
-        } else {
-            gamemode::unboost();
+        // juego o video a pantalla completa: el dock y la barra se quitan del camino
+        // (las capturas de pantalla ponen su propia ventana encima: no cuentan como salir del video)
+        if !is_overlay(hwnd) {
+            apply_fullscreen(me, hwnd);
         }
         menubar::on_foreground(hwnd);
         watch_titles(hwnd);
@@ -1763,6 +1796,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 TIMER_TASKBAR => {
                     taskbar::keep_hidden();
+                    fullscreen_poll(hwnd);
                     // menu de Mac en el escritorio: revisar el boton derecho solo si hace falta
                     let want = !with_app(|a| a.hidden_full).unwrap_or(true) && desktopmenu::wanted();
                     if want != RMB_ON.with(|r| r.get()) {

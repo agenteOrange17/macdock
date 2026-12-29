@@ -19,10 +19,11 @@ pub fn app_name(path: &str, cache: &mut HashMap<String, String>) -> String {
     let known = match stem.to_lowercase().as_str() {
         "explorer" => Some("Explorador de archivos"),
         "msedge" => Some("Microsoft Edge"),
+        "snippingtool" | "screenclippinghost" => Some("Recortes"),
         "applicationframehost" => None,
         _ => None,
     };
-    let name = known.map(String::from).or_else(|| file_description(path)).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
+    let name = known.map(String::from).or_else(|| file_description(path)).filter(|s| !s.trim().is_empty() && !s.to_lowercase().ends_with(".exe")).unwrap_or_else(|| {
         let mut c = stem.chars();
         match c.next() {
             Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),

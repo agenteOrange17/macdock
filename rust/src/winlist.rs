@@ -134,8 +134,14 @@ pub fn is_fullscreen(h: HWND) -> bool {
         if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "SHELLDLL_DefView" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow" | "ForegroundStaging" | "MultitaskingViewFrame" | "TaskSwitcherWnd") {
             return false;
         }
-        if IsWindowVisible(h) == 0 || IsZoomed(h) != 0 {
-            return false; // maximizada = ventana normal (los navegadores maximizados se confundian)
+        if IsWindowVisible(h) == 0 {
+            return false;
+        }
+        // maximizada = ventana normal (los navegadores maximizados se confundian), salvo que ya no tenga barra de titulo
+        let style = GetWindowLongPtrW(h, windows_sys::Win32::UI::WindowsAndMessaging::GWL_STYLE) as u32;
+        use windows_sys::Win32::UI::WindowsAndMessaging::WS_CAPTION;
+        if IsZoomed(h) != 0 && style & WS_CAPTION == WS_CAPTION {
+            return false;
         }
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
         if ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 {
