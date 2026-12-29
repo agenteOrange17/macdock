@@ -660,6 +660,10 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
         }
         WM_POWERBROADCAST => {
             redraw(false);
+            if wp == 0x000A {
+                // se conecto o desconecto el cargador
+                crate::sysctl::refresh_for_power();
+            }
             1
         }
         WM_APPBAR => 0, // el aviso de pantalla completa de Windows se equivoca a veces: lo revisa MacDock

@@ -77,7 +77,8 @@ unsafe extern "system" fn kb_hook(code: i32, wp: usize, lp: isize) -> isize {
     use std::sync::atomic::Ordering;
     if code == 0 && (wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize) && HOOK_ON.load(Ordering::Relaxed) {
         let kb = &*(lp as *const KBDLLHOOKSTRUCT);
-        if kb.vkCode == 0x09 && kb.flags & LLKHF_ALTDOWN != 0 {
+        // Ctrl+Alt+Tab sigue siendo el de Windows
+        if kb.vkCode == 0x09 && kb.flags & LLKHF_ALTDOWN != 0 && GetAsyncKeyState(0x11) >= 0 {
             let shift = GetAsyncKeyState(0x10) < 0;
             let target = HOOK_TARGET.load(Ordering::Relaxed) as HWND;
             if !target.is_null() {

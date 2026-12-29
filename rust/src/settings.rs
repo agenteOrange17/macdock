@@ -25,6 +25,7 @@ enum Act {
     MacButtons,
     Autostart,
     Light,
+    DblClick,
 }
 
 #[derive(Clone, Copy)]
@@ -101,6 +102,7 @@ const SECTIONS: &[Section] = &[
         rows: &[
             RowK::Toggle("Botones de Mac en las ventanas", "Rojo, amarillo y verde arriba a la izquierda.", Act::MacButtons),
             RowK::Buttons(&[("Elegir apps con botones de Mac…", Btn::MacApps)]),
+            RowK::Toggle("Doble clic en la barra para minimizar", "Como en Mac. Escucha el mouse mientras esté prendido.", Act::DblClick),
             RowK::Toggle("Abrir Finder en vez del Explorador", "Al abrir carpetas desde el dock.", Act::Opt(14, "finder_en_vez_explorador", false)),
             RowK::Toggle("Apps en segundo plano en la barra de arriba", "Los iconos junto al reloj.", Act::Opt(11, "bandeja_en_barra", true)),
         ],
@@ -112,6 +114,7 @@ const SECTIONS: &[Section] = &[
             RowK::Toggle("Modo juego", "El juego primero; con cargador, alto rendimiento.", Act::GameMode),
             RowK::Buttons(&[("Turbo al jugar…", Btn::Turbo), ("Mis juegos…", Btn::MyGames), ("Servicios de Windows…", Btn::Services)]),
             RowK::Toggle("App Nap con batería", "Las apps que no usas gastan menos.", Act::Opt(12, "app_nap", true)),
+            RowK::Toggle("Pantalla a 60 Hz con batería", "En laptop: ahorra mucha energía; con cargador, la máxima.", Act::Flag("pantalla_60hz_bateria", true)),
             RowK::Toggle("Avisarme si una app gasta mucho", "Si se queda gastando procesador un rato.", Act::Flag("avisos_apps", true)),
             RowK::Toggle("Limpiar temporales cada semana", "Borra la basura vieja que dejan las apps.", Act::Flag("limpieza_semanal", true)),
             RowK::Buttons(&[("Monitor de Actividad", Btn::Activity), ("Optimizar…", Btn::Optimize)]),
@@ -223,6 +226,7 @@ fn is_on(a: Act) -> bool {
         Act::MacButtons => crate::macbuttons::is_enabled(),
         Act::Autostart => crate::autostart_on(),
         Act::Light => light_file().exists(),
+        Act::DblClick => crate::dblclick::enabled(),
     }
 }
 
@@ -302,6 +306,10 @@ fn toggle(a: Act) {
         }
         Act::Autostart => crate::set_autostart(!crate::autostart_on()),
         Act::Light => set_light(!light_file().exists()),
+        Act::DblClick => {
+            util::set_setting("doble_clic_minimizar", !crate::dblclick::enabled());
+            crate::dblclick::sync();
+        }
     }
 }
 

@@ -37,6 +37,8 @@ struct Pad {
     search_rect: (f32, f32, f32, f32),
     wheel: i32,
     mon: windows_sys::Win32::Foundation::RECT,
+    bg: Option<tiny_skia::Pixmap>, // tu fondo de pantalla en chiquito: agrandado queda desenfocado
+    press_x: Option<f32>,           // arrastrar para cambiar de pagina
 }
 
 thread_local! {
@@ -52,7 +54,7 @@ pub fn create() -> HWND {
     PAD.with(|b| {
         *b.borrow_mut() = Some(Pad {
             hwnd, open: false, input: LineInput::default(), shown: Vec::new(), page: 0, hover: None, icons: IconCache::new(128),
-            surface: None, alpha: 0, items: Vec::new(), dots: Vec::new(), search_rect: (0.0, 0.0, 0.0, 0.0), wheel: 0, mon: unsafe { std::mem::zeroed() },
+            surface: None, alpha: 0, items: Vec::new(), dots: Vec::new(), search_rect: (0.0, 0.0, 0.0, 0.0), wheel: 0, mon: unsafe { std::mem::zeroed() }, bg: None, press_x: None,
         })
     });
     unsafe {
@@ -85,6 +87,10 @@ fn open() {
         p.alpha = if crate::util::animations() { 60 } else { 255 }; // sin animacion aparece de una vez
         p.hwnd
     }) else { return };
+    // fondo desenfocado, como en Mac: tu fondo de pantalla muy chiquito y luego agrandado (casi no gasta)
+    let wp = crate::wallpaper::current();
+    let bg = if wp.is_empty() { None } else { crate::shell::thumbnail(&wp, 48) };
+    with(|p| p.bg = bg);
     unsafe { KillTimer(h, TIMER_FREE) };
     applist::ensure(h, WM_APPS_READY);
     refilter();
@@ -104,6 +110,7 @@ pub fn close() {
         let was = p.open;
         p.open = false;
         p.surface = None; // la imagen de pantalla completa pesa: se suelta al cerrar
+        p.bg = None;
         p.shown.clear();
         (p.hwnd, was)
     });
@@ -159,7 +166,18 @@ fn draw() {
         }
         let (wf, hf) = (w as f32, h as f32);
         let pm = surf.canvas();
-        pm.fill(tiny_skia::Color::from_rgba8(12, 12, 16, 228)); // casi opaco: lo de atras no distrae
+        match &p.bg {
+            Some(bg) => {
+                let (kx, ky) = (wf / bg.width() as f32, hf / bg.height() as f32);
+                let k = kx.max(ky);
+                let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
+                let t = tiny_skia::Transform::from_row(k, 0.0, 0.0, k, (wf - bg.width() as f32 * k) / 2.0, (hf - bg.height() as f32 * k) / 2.0);
+                pm.fill(tiny_skia::Color::from_rgba8(12, 12, 16, 255));
+                pm.draw_pixmap(0, 0, bg.as_ref(), &paint, t, None);
+                render::fill_rect(pm, (0.0, 0.0, wf, hf), [10, 10, 16, 150]); // un poco oscuro, para que se lean los nombres
+            }
+            None => pm.fill(tiny_skia::Color::from_rgba8(12, 12, 16, 228)),
+        }
         let white = [255, 255, 255, 255];
         let soft = [255, 255, 255, 150];
 
@@ -404,8 +422,21 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
             }
             0
         }
+        WM_LBUTTONDOWN => {
+            let (x, _) = ui::lparam_xy(lp);
+            with(|p| p.press_x = Some(x));
+            0
+        }
         WM_LBUTTONUP => {
             let (x, y) = ui::lparam_xy(lp);
+            // arrastrar a los lados: cambia de pagina (como deslizar en Mac)
+            let dx = with(|p| p.press_x.take().map(|px| x - px)).flatten().unwrap_or(0.0);
+            let dpi = with(|p| ui::dpi_of_monitor(&p.mon)).unwrap_or(1.0);
+            if dx.abs() > 80.0 * dpi {
+                let pg = with(|p| p.page).unwrap_or(0);
+                set_page(if dx < 0.0 { pg + 1 } else { pg.saturating_sub(1) });
+                return 0;
+            }
             let inside = |r: &(f32, f32, f32, f32)| x >= r.0 && x <= r.0 + r.2 && y >= r.1 && y <= r.1 + r.3;
             let what = with(|p| {
                 if let Some((_, i)) = p.items.iter().find(|(r, _)| inside(r)) {

@@ -331,3 +331,60 @@ pub fn audible_pids() -> std::collections::HashSet<u32> {
     }
     out
 }
+
+// ---------- pantalla a 60 Hz con bateria (laptops) ----------
+
+/// con bateria, la pantalla de la laptop pasa a 60 Hz (es de lo que mas gasta); enchufada, a la maxima.
+/// Solo toca pantallas que pueden ir a mas de 60 Hz, sin cambiar su resolucion. En una PC sin bateria no hace nada.
+pub fn refresh_for_power() {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    if !crate::util::setting("pantalla_60hz_bateria", true) {
+        return;
+    }
+    let Some(bat) = crate::sysinfo::battery() else { return };
+    let on_battery = !bat.plugged;
+    unsafe {
+        let mut i = 0u32;
+        loop {
+            let mut dev: DISPLAY_DEVICEW = std::mem::zeroed();
+            dev.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+            if EnumDisplayDevicesW(std::ptr::null(), i, &mut dev, 0) == 0 {
+                break;
+            }
+            i += 1;
+            if dev.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP == 0 {
+                continue;
+            }
+            let name = dev.DeviceName;
+            let mut cur: DEVMODEW = std::mem::zeroed();
+            cur.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+            if EnumDisplaySettingsW(name.as_ptr(), ENUM_CURRENT_SETTINGS, &mut cur) == 0 {
+                continue;
+            }
+            // la frecuencia mas alta (y si existe 60) con la misma resolucion
+            let (mut best, mut has60) = (0u32, false);
+            let mut k = 0u32;
+            loop {
+                let mut m: DEVMODEW = std::mem::zeroed();
+                m.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+                if EnumDisplaySettingsW(name.as_ptr(), k, &mut m) == 0 {
+                    break;
+                }
+                k += 1;
+                if m.dmPelsWidth == cur.dmPelsWidth && m.dmPelsHeight == cur.dmPelsHeight && m.dmBitsPerPel == cur.dmBitsPerPel {
+                    best = best.max(m.dmDisplayFrequency);
+                    has60 |= m.dmDisplayFrequency == 60;
+                }
+            }
+            if best <= 60 || !has60 {
+                continue;
+            }
+            let want = if on_battery { 60 } else { best };
+            if cur.dmDisplayFrequency != want {
+                cur.dmDisplayFrequency = want;
+                cur.dmFields = DM_DISPLAYFREQUENCY;
+                ChangeDisplaySettingsExW(name.as_ptr(), &cur, std::ptr::null_mut(), CDS_UPDATEREGISTRY, std::ptr::null());
+            }
+        }
+    }
+}

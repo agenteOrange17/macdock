@@ -160,7 +160,7 @@ fn image_for(p: usize) -> Option<String> {
     if f.exists() { Some(f.to_string_lossy().into_owned()) } else { None }
 }
 
-fn current() -> String {
+pub fn current() -> String {
     util::reg_get_string(r"Control Panel\Desktop", "WallPaper").unwrap_or_default()
 }
 

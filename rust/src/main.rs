@@ -16,6 +16,7 @@ mod banner;
 mod calc;
 mod clockapp;
 mod controlcenter;
+mod dblclick;
 mod desktopmenu;
 mod finder;
 mod focus;
@@ -273,6 +274,8 @@ fn main() {
         DOCK_HWND.store(hwnd as usize, std::sync::atomic::Ordering::SeqCst);
         // se pueden soltar archivos y programas en el dock
         windows_sys::Win32::UI::Shell::DragAcceptFiles(hwnd, 1);
+        dblclick::sync(); // doble clic para minimizar (si lo prendiste)
+        sysctl::refresh_for_power(); // pantalla a 60 Hz si la laptop esta con bateria
         taskbar::hide();
         gamemode::fix_leftover();
         focus::fix_leftover();
@@ -388,6 +391,48 @@ fn load_pins() -> Vec<Item> {
         out[1..].sort_by_key(|i| order.iter().position(|o| *o == i.launch.to_lowercase()).unwrap_or(usize::MAX));
     }
     out
+}
+
+/// lo que fijes en la barra de tareas de Windows aparece solo en el dock (revisa cada 30 segundos;
+/// la primera vez solo toma nota, para no meter de golpe todo lo que ya tenias fijado)
+fn import_taskbar_pins() {
+    let Ok(appdata) = std::env::var("APPDATA") else { return };
+    let tb = PathBuf::from(appdata).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+    let stamp_file = data_dir().join("rust-barra-fijadas.txt");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let Some(seen) = std::fs::read_to_string(&stamp_file).ok().and_then(|s| s.trim().parse::<u64>().ok()) else {
+        let _ = std::fs::create_dir_all(data_dir());
+        let _ = std::fs::write(&stamp_file, now.to_string());
+        return;
+    };
+    let Ok(rd) = std::fs::read_dir(&tb) else { return };
+    let apps = data_dir().join("Apps");
+    let pinned: Vec<(String, String)> = with_app(|a| a.items.iter().filter(|i| is_pinned(i)).map(|i| (i.launch.to_lowercase(), i.exe.to_lowercase())).collect()).unwrap_or_default();
+    let mut added = false;
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().map(|x| !x.eq_ignore_ascii_case("lnk")).unwrap_or(true) {
+            continue;
+        }
+        let created = e.metadata().and_then(|m| m.created().or_else(|_| m.modified())).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+        if created <= seen {
+            continue;
+        }
+        let target = lnk::target(&p).to_lowercase();
+        let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let exists = pinned.iter().any(|(l, x)| l.ends_with(&name) || (!target.is_empty() && *x == target));
+        if !exists {
+            let _ = std::fs::create_dir_all(&apps);
+            if std::fs::copy(&p, apps.join(p.file_name().unwrap_or_default())).is_ok() {
+                added = true;
+            }
+        }
+    }
+    let _ = std::fs::write(&stamp_file, now.to_string());
+    if added {
+        rebuild();
+        draw();
+    }
 }
 
 fn seen_file() -> PathBuf {
@@ -1301,6 +1346,7 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
     const TURBO: usize = 61;
     const SETTINGS: usize = 62;
     const DOCKER: usize = 63;
+    const START_MENU: usize = 64;
     const GAME: usize = 27;
     const OPTIMIZE: usize = 28;
     const FOCUS: usize = 29;
@@ -1324,7 +1370,10 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
                 items.push(Item(OPEN, "Abrir"));
                 items.push(Item(EMPTY_TRASH, "Vaciar papelera…"));
             }
-            Special::Launchpad => items.push(Item(PAD, "Abrir Launchpad")),
+            Special::Launchpad => {
+                items.push(Item(PAD, "Abrir Launchpad"));
+                items.push(Item(START_MENU, "Menú Inicio de Windows"));
+            }
             Special::Downloads | Special::Desktop => {
                 items.push(Item(OPEN, if matches!(special, Special::Desktop) { "Ver escritorio" } else { "Ver descargas" }));
                 items.push(Item(NEW_WIN, "Abrir en el Explorador"));
@@ -1393,6 +1442,17 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
             OPTIONS => dock_options(hwnd),
             SETTINGS => settings::open(),
             DOCKER => stop_docker(hwnd),
+            START_MENU => {
+                // como presionar la tecla de Windows
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_KEYBOARD, KEYEVENTF_KEYUP};
+                let mut inp: [INPUT; 2] = std::mem::zeroed();
+                inp[0].r#type = INPUT_KEYBOARD;
+                inp[0].Anonymous.ki.wVk = 0x5B;
+                inp[1].r#type = INPUT_KEYBOARD;
+                inp[1].Anonymous.ki.wVk = 0x5B;
+                inp[1].Anonymous.ki.dwFlags = KEYEVENTF_KEYUP;
+                SendInput(2, inp.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+            }
             FINDER => finder::open(None),
             MAC_APPS => {
                 let (x, y) = ui::cursor();
@@ -1722,6 +1782,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     gamemode::tick();
                     if !paused {
                         check_downloads();
+                        import_taskbar_pins();
                     }
                 }
                 TIMER_TRASH => {

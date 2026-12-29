@@ -682,6 +682,20 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
             ReleaseCapture();
             if let Some((i, _, _, moved)) = info {
                 if moved {
+                    // se acomoda a una cuadricula invisible para que queden alineados
+                    let snapped = with(|w| {
+                        let x = w.list.get_mut(i)?;
+                        let g = (12.0 * scale()).max(4.0) as i32;
+                        let mon = ui::monitor_at(x.pos.0, x.pos.1).rcWork;
+                        let snap = |v: i32, o: i32| o + ((v - o) as f32 / g as f32).round() as i32 * g;
+                        x.pos = (snap(x.pos.0, mon.left), snap(x.pos.1, mon.top));
+                        Some(x.pos)
+                    })
+                    .flatten();
+                    if let Some(p) = snapped {
+                        let m = (14.0 * scale()) as i32;
+                        SetWindowPos(hwnd, std::ptr::null_mut(), p.0 - m, p.1 - m, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    }
                     with(|w| {
                         let Some((kind, pos)) = w.list.get(i).map(|x| (x.kind, x.pos)) else { return };
                         match w.saved.iter_mut().find(|s| s.0 == kind) {
