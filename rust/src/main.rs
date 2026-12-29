@@ -156,6 +156,7 @@ enum Special {
     No,
     Launchpad,
     Downloads,
+    Desktop,
     Trash,
 }
 
@@ -231,6 +232,8 @@ fn main() {
         }
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        // para poder arrastrar archivos desde las pilas a otras apps
+        windows_sys::Win32::System::Ole::OleInitialize(std::ptr::null());
 
         let hinst = GetModuleHandleW(std::ptr::null());
         let cls = wide("MacDockRustDock");
@@ -561,6 +564,7 @@ unsafe fn dropped(hwnd: HWND, hdrop: windows_sys::Win32::UI::Shell::HDROP) {
             refresh_trash(true);
         }
         Some((Special::Downloads, _, _)) => file_op(windows_sys::Win32::UI::Shell::FO_MOVE, &util::downloads_dir()),
+        Some((Special::Desktop, _, _)) => file_op(windows_sys::Win32::UI::Shell::FO_MOVE, &stack::desktop_dir()),
         Some((Special::No, launch, exe)) => {
             // abrir los archivos con esa app
             let args = files.iter().map(|f| format!("\"{}\"", f)).collect::<Vec<_>>().join(" ");
@@ -611,6 +615,12 @@ fn rebuild() {
         // Windows da las ventanas de la mas reciente a la mas vieja; las que ya estaban conservan su orden
         // y las nuevas van al final (a la derecha)
         items[pinned..].sort_by_key(|i| old_pos.get(&i.launch).copied().unwrap_or(usize::MAX));
+        if util::setting("pila_escritorio", false) {
+            items.push(Item {
+                name: "Escritorio".into(), launch: "::desktop".into(), exe: String::new(), pin: Pin::None, icon: None,
+                windows: Vec::new(), scale: 1.0, target: 1.0, special: Special::Desktop,
+            });
+        }
         if util::setting("pila_descargas", true) {
             items.push(Item {
                 name: "Descargas".into(), launch: "::downloads".into(), exe: String::new(), pin: Pin::None, icon: None,
@@ -638,6 +648,7 @@ fn rebuild() {
                 Special::Launchpad => Some(launchpad_icon()),
                 Special::Trash => shell::image(shell::RECYCLE_BIN, px),
                 Special::Downloads => shell::image(&util::downloads_dir(), px),
+                Special::Desktop => shell::image(&stack::desktop_dir(), px),
                 Special::No => shell::image(&launch, px).or_else(|| icons::load(&launch)).map(icons::trim),
             });
             it.icon = cache.clone();
@@ -868,6 +879,7 @@ pub fn apply_option(hwnd: HWND, id: usize) {
         6 => util::set_setting("ocultar_dock", !util::setting("ocultar_dock", true)),
         7 => util::set_setting("reservar_espacio", !util::setting("reservar_espacio", false)),
         8 => util::set_setting("pila_descargas", !util::setting("pila_descargas", true)),
+        18 => util::set_setting("pila_escritorio", !util::setting("pila_escritorio", false)),
         14 => util::set_setting("finder_en_vez_explorador", !util::setting("finder_en_vez_explorador", false)),
         15 => util::set_setting("menu_escritorio", !util::setting("menu_escritorio", true)),
         16 => desktopmenu::toggle_icons(),
@@ -1086,7 +1098,7 @@ fn activate(i: usize) {
     match special {
         Special::Launchpad => return launchpad::toggle(),
         Special::Trash => return ui::open("shell:RecycleBinFolder"),
-        Special::Downloads => {
+        Special::Downloads | Special::Desktop => {
             // la pila sale justo arriba de su icono
             let pos = with_app(|a| {
                 let r = a.rects.get(i)?;
@@ -1094,10 +1106,13 @@ fn activate(i: usize) {
                 Some((m.left + (r.0 + r.2 / 2.0) as i32, m.bottom - dock_height(a.dpi) as i32))
             })
             .flatten();
+            let kind = if matches!(special, Special::Desktop) { stack::Kind::Desktop } else { stack::Kind::Downloads };
             if let Some((x, y)) = pos {
-                stack::toggle(x, y);
+                stack::toggle(kind, x, y);
             }
-            downloads_seen();
+            if kind == stack::Kind::Downloads {
+                downloads_seen();
+            }
             return;
         }
         Special::No => {}
@@ -1235,8 +1250,8 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
                 items.push(Item(EMPTY_TRASH, "Vaciar papelera…"));
             }
             Special::Launchpad => items.push(Item(PAD, "Abrir Launchpad")),
-            Special::Downloads => {
-                items.push(Item(OPEN, "Ver descargas"));
+            Special::Downloads | Special::Desktop => {
+                items.push(Item(OPEN, if matches!(special, Special::Desktop) { "Ver escritorio" } else { "Ver descargas" }));
                 items.push(Item(NEW_WIN, "Abrir en el Explorador"));
             }
             Special::No => {
@@ -1308,6 +1323,7 @@ fn context_menu(hwnd: HWND, item: Option<usize>) {
                 let target = item.and_then(|i| with_app(|a| a.items.get(i).map(|it| (it.special, it.exe.clone(), it.launch.clone()))).flatten());
                 match target {
                     Some((Special::Downloads, _, _)) => ui::run("explorer.exe", &format!("\"{}\"", util::downloads_dir())),
+                    Some((Special::Desktop, _, _)) => ui::run("explorer.exe", &format!("\"{}\"", stack::desktop_dir())),
                     // otra ventana de la misma app (casi todas abren una nueva si la vuelves a abrir)
                     Some((_, exe, launch)) => ui::open(if exe.is_empty() { &launch } else { &exe }),
                     None => {}

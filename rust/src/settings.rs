@@ -69,6 +69,7 @@ const SECTIONS: &[Section] = &[
             RowK::Toggle("Ocultar cuando una ventana lo tape", "Aparece al llevar el mouse abajo.", Act::Opt(6, "ocultar_dock", true)),
             RowK::Toggle("Reservar espacio", "Las ventanas no se meten debajo del dock.", Act::Opt(7, "reservar_espacio", false)),
             RowK::Toggle("Pila de Descargas", "Tus descargas recientes junto a la papelera.", Act::Opt(8, "pila_descargas", true)),
+            RowK::Toggle("Pila de Escritorio", "Los archivos de tu escritorio, agrupados por fecha.", Act::Opt(18, "pila_escritorio", false)),
             RowK::Toggle("Con dos pantallas, seguir al mouse", "El dock pasa a la pantalla donde llevas el mouse abajo.", Act::Opt(13, "dock_sigue_mouse", true)),
         ],
     },
@@ -170,7 +171,7 @@ fn with<T>(f: impl FnOnce(&mut St) -> T) -> Option<T> {
 }
 
 const W: f32 = 720.0;
-const H: f32 = 560.0;
+const H: f32 = 620.0;
 const SIDE: f32 = 200.0;
 
 pub fn open() {
