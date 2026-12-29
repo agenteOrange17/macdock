@@ -1390,7 +1390,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
             0
         }
         WM_TIMER if wp == TIMER_WATCH => {
-            if with(|f| f.open && f.rename.is_none() && f.error.is_none()).unwrap_or(false) {
+            if with(|f| f.open && f.rename.is_none() && f.error.is_none()).unwrap_or(false) && util::setting("finder_auto", true) {
                 refresh_if_changed();
             }
             0

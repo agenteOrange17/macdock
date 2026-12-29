@@ -89,7 +89,7 @@ fn open() {
     }) else { return };
     // fondo desenfocado, como en Mac: tu fondo de pantalla muy chiquito y luego agrandado (casi no gasta)
     let wp = crate::wallpaper::current();
-    let bg = if wp.is_empty() { None } else { crate::shell::thumbnail(&wp, 48) };
+    let bg = if wp.is_empty() || !crate::util::setting("launchpad_desenfocado", true) { None } else { crate::shell::thumbnail(&wp, 48) };
     with(|p| p.bg = bg);
     unsafe { KillTimer(h, TIMER_FREE) };
     applist::ensure(h, WM_APPS_READY);

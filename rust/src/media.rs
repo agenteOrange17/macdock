@@ -43,7 +43,8 @@ pub fn current() -> Option<NowPlaying> {
     if stale {
         std::thread::spawn(|| {
             let known = CACHE.lock().map(|c| c.cover_key.clone()).unwrap_or_default();
-            let got = unsafe { query(&known) };
+            // apagado en Ajustes: solo por el titulo de la ventana (Spotify y YouTube), sin portada
+            let got = if util::setting("musica_windows", true) { unsafe { query(&known) } } else { None };
             if let Ok(mut c) = CACHE.lock() {
                 match got {
                     Some((mut np, key)) => {

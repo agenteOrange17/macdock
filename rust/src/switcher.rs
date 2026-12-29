@@ -66,19 +66,28 @@ pub fn create() -> HWND {
     hwnd
 }
 
+/// cambiaste algo de Alt+Tab en Ajustes: se aplica ya
+pub fn apply_setting() {
+    set_keys(false);
+    let enabled = with(|s| s.enabled).unwrap_or(true);
+    set_keys(enabled);
+}
+
 // Plan B para Alt+Tab: Windows casi nunca deja apartarlo con un atajo normal, asi que se escucha solo esa
 // combinacion desde un hilo aparte (asi nunca se atora el teclado aunque MacDock este ocupado). Todo lo demas
 // del teclado pasa directo, sin tocarse.
 static HOOK_TARGET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static HOOK_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // false en juegos
 static HOOK_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CTRL_PASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true); // Ctrl+Alt+Tab = el de Windows
 
 unsafe extern "system" fn kb_hook(code: i32, wp: usize, lp: isize) -> isize {
     use std::sync::atomic::Ordering;
     if code == 0 && (wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize) && HOOK_ON.load(Ordering::Relaxed) {
         let kb = &*(lp as *const KBDLLHOOKSTRUCT);
         // Ctrl+Alt+Tab sigue siendo el de Windows
-        if kb.vkCode == 0x09 && kb.flags & LLKHF_ALTDOWN != 0 && GetAsyncKeyState(0x11) >= 0 {
+        let ctrl = GetAsyncKeyState(0x11) < 0;
+        if kb.vkCode == 0x09 && kb.flags & LLKHF_ALTDOWN != 0 && !(ctrl && CTRL_PASS.load(Ordering::Relaxed)) {
             let shift = GetAsyncKeyState(0x10) < 0;
             let target = HOOK_TARGET.load(Ordering::Relaxed) as HWND;
             if !target.is_null() {
@@ -123,6 +132,9 @@ fn start_hook(target: HWND) {
 
 fn set_keys(on: bool) {
     use std::sync::atomic::Ordering;
+    // se puede apagar en Ajustes (entonces queda el Alt+Tab de Windows)
+    let on = on && util::setting("alt_tab_mac", true);
+    CTRL_PASS.store(util::setting("ctrl_alt_tab_windows", true), Ordering::Relaxed);
     with(|s| unsafe {
         if on && !s.keys_on {
             if HOOK_STARTED.load(Ordering::SeqCst) {

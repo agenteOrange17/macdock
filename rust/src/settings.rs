@@ -26,6 +26,7 @@ enum Act {
     Autostart,
     Light,
     DblClick,
+    AltTab(&'static str, bool),
 }
 
 #[derive(Clone, Copy)]
@@ -70,7 +71,7 @@ const SECTIONS: &[Section] = &[
             RowK::Toggle("Ocultar cuando una ventana lo tape", "Aparece al llevar el mouse abajo.", Act::Opt(6, "ocultar_dock", true)),
             RowK::Toggle("Reservar espacio", "Las ventanas no se meten debajo del dock.", Act::Opt(7, "reservar_espacio", false)),
             RowK::Toggle("Pila de Descargas", "Tus descargas recientes junto a la papelera.", Act::Opt(8, "pila_descargas", true)),
-            RowK::Toggle("Pila de Escritorio", "Los archivos de tu escritorio, agrupados por fecha.", Act::Opt(18, "pila_escritorio", false)),
+            RowK::Toggle("Apps fijadas en la barra de Windows", "Lo que fijes ahí aparece solo en el dock.", Act::Flag("importar_barra", true)),
             RowK::Toggle("Con dos pantallas, seguir al mouse", "El dock pasa a la pantalla donde llevas el mouse abajo.", Act::Opt(13, "dock_sigue_mouse", true)),
         ],
     },
@@ -78,9 +79,11 @@ const SECTIONS: &[Section] = &[
         name: "Escritorio",
         glyph: '\u{E7F4}',
         rows: &[
+            RowK::Toggle("Pila de Escritorio", "Los archivos de tu escritorio, agrupados por fecha.", Act::Opt(18, "pila_escritorio", false)),
             RowK::Toggle("Ocultar iconos del escritorio", "El escritorio limpio, como en Mac.", Act::HideIcons),
             RowK::Toggle("Menú de Mac con clic derecho", "Cuando los iconos están ocultos.", Act::Opt(15, "menu_escritorio", true)),
             RowK::Toggle("Esquinas activas", "Arriba a la izquierda: tus ventanas. Abajo a la izquierda: el escritorio.", Act::Opt(9, "esquinas", false)),
+            RowK::Toggle("Widgets alineados", "Al moverlos se acomodan a una cuadrícula.", Act::Flag("widgets_alinear", true)),
             RowK::Buttons(&[("Fondo de pantalla…", Btn::Wallpaper), ("Widgets…", Btn::Widgets)]),
         ],
     },
@@ -103,6 +106,9 @@ const SECTIONS: &[Section] = &[
             RowK::Toggle("Botones de Mac en las ventanas", "Rojo, amarillo y verde arriba a la izquierda.", Act::MacButtons),
             RowK::Buttons(&[("Elegir apps con botones de Mac…", Btn::MacApps)]),
             RowK::Toggle("Doble clic en la barra para minimizar", "Como en Mac. Escucha el mouse mientras esté prendido.", Act::DblClick),
+            RowK::Toggle("Alt+Tab estilo Mac", "Un icono por app; al soltar Alt, la app pasa al frente.", Act::AltTab("alt_tab_mac", true)),
+            RowK::Toggle("Ctrl+Alt+Tab abre el de Windows", "Para cuando necesites ver ventana por ventana.", Act::AltTab("ctrl_alt_tab_windows", true)),
+            RowK::Toggle("Finder se actualiza solo", "Ve los cambios de la carpeta sin recargar.", Act::Flag("finder_auto", true)),
             RowK::Toggle("Abrir Finder en vez del Explorador", "Al abrir carpetas desde el dock.", Act::Opt(14, "finder_en_vez_explorador", false)),
             RowK::Toggle("Apps en segundo plano en la barra de arriba", "Los iconos junto al reloj.", Act::Opt(11, "bandeja_en_barra", true)),
         ],
@@ -126,6 +132,9 @@ const SECTIONS: &[Section] = &[
         rows: &[
             RowK::Buttons(&[("Spotlight", Btn::Spotlight), ("Launchpad", Btn::Launchpad), ("Finder", Btn::Finder)]),
             RowK::Buttons(&[("Concentración", Btn::Focus), ("Reloj", Btn::Clock)]),
+            RowK::Toggle("Archivos en Spotlight", "Busca también tus archivos y carpetas.", Act::Flag("spotlight_archivos", true)),
+            RowK::Toggle("Launchpad con fondo desenfocado", "Tu fondo de pantalla borroso detrás de las apps.", Act::Flag("launchpad_desenfocado", true)),
+            RowK::Toggle("Música con portada", "Lo que suena en cualquier app, con su portada.", Act::Flag("musica_windows", true)),
             RowK::Toggle("No molestar al concentrarte", "Silencia avisos mientras corre el Pomodoro.", Act::Flag("concentracion_no_molestar", true)),
         ],
     },
@@ -227,6 +236,7 @@ fn is_on(a: Act) -> bool {
         Act::Autostart => crate::autostart_on(),
         Act::Light => light_file().exists(),
         Act::DblClick => crate::dblclick::enabled(),
+        Act::AltTab(k, def) => util::setting(k, def),
     }
 }
 
@@ -309,6 +319,10 @@ fn toggle(a: Act) {
         Act::DblClick => {
             util::set_setting("doble_clic_minimizar", !crate::dblclick::enabled());
             crate::dblclick::sync();
+        }
+        Act::AltTab(k, def) => {
+            util::set_setting(k, !util::setting(k, def));
+            crate::switcher::apply_setting();
         }
     }
 }

@@ -685,6 +685,9 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
                     // se acomoda a una cuadricula invisible para que queden alineados
                     let snapped = with(|w| {
                         let x = w.list.get_mut(i)?;
+                        if !crate::util::setting("widgets_alinear", true) {
+                            return Some(x.pos);
+                        }
                         let g = (12.0 * scale()).max(4.0) as i32;
                         let mon = ui::monitor_at(x.pos.0, x.pos.1).rcWork;
                         let snap = |v: i32, o: i32| o + ((v - o) as f32 / g as f32).round() as i32 * g;

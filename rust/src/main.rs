@@ -396,6 +396,9 @@ fn load_pins() -> Vec<Item> {
 /// lo que fijes en la barra de tareas de Windows aparece solo en el dock (revisa cada 30 segundos;
 /// la primera vez solo toma nota, para no meter de golpe todo lo que ya tenias fijado)
 fn import_taskbar_pins() {
+    if !util::setting("importar_barra", true) {
+        return;
+    }
     let Ok(appdata) = std::env::var("APPDATA") else { return };
     let tb = PathBuf::from(appdata).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
     let stamp_file = data_dir().join("rust-barra-fijadas.txt");

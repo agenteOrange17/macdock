@@ -230,7 +230,7 @@ fn recompute() {
             }
         }
         // archivos y carpetas (del indice de Windows)
-        if q_raw.chars().count() >= 2 {
+        if q_raw.chars().count() >= 2 && util::setting("spotlight_archivos", true) {
             let cached = FILES.lock().ok().filter(|f| f.0 == q_raw).map(|f| f.1.clone());
             match cached {
                 Some(list) => {
