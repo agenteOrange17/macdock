@@ -131,9 +131,16 @@ pub fn name_of(path: &str) -> Option<String> {
     }
 }
 
-#[link(name = "shell32")]
-extern "system" {
-    fn SHGetPropertyStoreForWindow(hwnd: windows_sys::Win32::Foundation::HWND, riid: *const GUID, ppv: *mut *mut c_void) -> i32;
+/// SHGetPropertyStoreForWindow, cargada al usarse (asi compila igual con cualquier version de las librerias)
+unsafe fn property_store_for_window(hwnd: windows_sys::Win32::Foundation::HWND, riid: *const GUID, ppv: *mut *mut c_void) -> i32 {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    let m = LoadLibraryW(wide("shell32.dll").as_ptr());
+    if m.is_null() {
+        return -1;
+    }
+    let Some(f) = GetProcAddress(m, b"SHGetPropertyStoreForWindow\0".as_ptr()) else { return -1 };
+    let f: unsafe extern "system" fn(windows_sys::Win32::Foundation::HWND, *const GUID, *mut *mut c_void) -> i32 = std::mem::transmute(f);
+    f(hwnd, riid, ppv)
 }
 
 const IID_IPROPERTYSTORE: GUID = GUID { data1: 0x886d8eeb, data2: 0x8cf2, data3: 0x4446, data4: [0x8d, 0x02, 0xcd, 0xba, 0x1d, 0xbd, 0xcf, 0x99] };
@@ -153,7 +160,7 @@ pub fn window_app_id(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<Strin
     };
     unsafe {
         let mut ps: *mut c_void = std::ptr::null_mut();
-        if SHGetPropertyStoreForWindow(hwnd, &IID_IPROPERTYSTORE, &mut ps) != 0 || ps.is_null() {
+        if property_store_for_window(hwnd, &IID_IPROPERTYSTORE, &mut ps) != 0 || ps.is_null() {
             return None;
         }
         // IPropertyStore::GetValue (lugar 5) -> PROPVARIANT (tipo en los 2 primeros bytes, texto en el byte 8)
