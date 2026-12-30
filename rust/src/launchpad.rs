@@ -16,6 +16,7 @@ use crate::{ui, util};
 
 const HK_LAUNCHPAD: i32 = 20;
 const WM_APPS_READY: u32 = WM_APP + 6;
+const WM_ICONS_READY: u32 = WM_APP + 60;
 const TIMER_FADE: usize = 1;
 const TIMER_ICONS: usize = 2;
 const TIMER_FREE: usize = 3;
@@ -57,6 +58,8 @@ pub fn create() -> HWND {
             surface: None, alpha: 0, items: Vec::new(), dots: Vec::new(), search_rect: (0.0, 0.0, 0.0, 0.0), wheel: 0, mon: unsafe { std::mem::zeroed() }, bg: None, press_x: None,
         })
     });
+    with(|p| p.icons.set_notify(hwnd, WM_ICONS_READY));
+    applist::ensure(hwnd, WM_APPS_READY); // la lista de apps se arma desde que inicia MacDock: Launchpad abre ya listo
     unsafe {
         if RegisterHotKey(hwnd, HK_LAUNCHPAD, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, 0x20) == 0 {
             util::log("No se pudo apartar Alt+Shift+Espacio para Launchpad.");
@@ -89,7 +92,21 @@ fn open() {
     }) else { return };
     // fondo desenfocado, como en Mac: tu fondo de pantalla muy chiquito y luego agrandado (casi no gasta)
     let wp = crate::wallpaper::current();
-    let bg = if wp.is_empty() || !crate::util::setting("launchpad_desenfocado", true) { None } else { crate::shell::thumbnail(&wp, 48) };
+    let small = if wp.is_empty() || !crate::util::setting("launchpad_desenfocado", true) { None } else { crate::shell::thumbnail(&wp, 48) };
+    // se agranda una sola vez al abrir (antes se agrandaba en cada dibujo, y eso es lo que mas tardaba)
+    let mon = with(|p| p.mon).unwrap_or(unsafe { std::mem::zeroed() });
+    let (bw, bh) = ((mon.right - mon.left).max(1) as u32, (mon.bottom - mon.top).max(1) as u32);
+    let bg = small.and_then(|bg| {
+        let mut full = tiny_skia::Pixmap::new(bw, bh)?;
+        let (wf, hf) = (bw as f32, bh as f32);
+        let k = (wf / bg.width() as f32).max(hf / bg.height() as f32);
+        let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
+        let t = tiny_skia::Transform::from_row(k, 0.0, 0.0, k, (wf - bg.width() as f32 * k) / 2.0, (hf - bg.height() as f32 * k) / 2.0);
+        full.fill(tiny_skia::Color::from_rgba8(12, 12, 16, 255));
+        full.draw_pixmap(0, 0, bg.as_ref(), &paint, t, None);
+        render::fill_rect(&mut full, (0.0, 0.0, wf, hf), [10, 10, 16, 150]); // un poco oscuro, para que se lean los nombres
+        Some(full)
+    });
     with(|p| p.bg = bg);
     unsafe { KillTimer(h, TIMER_FREE) };
     applist::ensure(h, WM_APPS_READY);
@@ -119,8 +136,8 @@ pub fn close() {
             ShowWindow(h, SW_HIDE);
             KillTimer(h, TIMER_FADE);
             KillTimer(h, TIMER_ICONS);
-            // si no lo vuelves a abrir en un minuto, tambien se sueltan los iconos
-            SetTimer(h, TIMER_FREE, 60_000, None);
+            // si no lo vuelves a abrir en 10 minutos, tambien se sueltan los iconos
+            SetTimer(h, TIMER_FREE, 600_000, None);
         }
     }
 }
@@ -167,16 +184,8 @@ fn draw() {
         let (wf, hf) = (w as f32, h as f32);
         let pm = surf.canvas();
         match &p.bg {
-            Some(bg) => {
-                let (kx, ky) = (wf / bg.width() as f32, hf / bg.height() as f32);
-                let k = kx.max(ky);
-                let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
-                let t = tiny_skia::Transform::from_row(k, 0.0, 0.0, k, (wf - bg.width() as f32 * k) / 2.0, (hf - bg.height() as f32 * k) / 2.0);
-                pm.fill(tiny_skia::Color::from_rgba8(12, 12, 16, 255));
-                pm.draw_pixmap(0, 0, bg.as_ref(), &paint, t, None);
-                render::fill_rect(pm, (0.0, 0.0, wf, hf), [10, 10, 16, 150]); // un poco oscuro, para que se lean los nombres
-            }
-            None => pm.fill(tiny_skia::Color::from_rgba8(12, 12, 16, 228)),
+            Some(bg) if bg.width() == w && bg.height() == h => pm.data_mut().copy_from_slice(bg.data()),
+            _ => pm.fill(tiny_skia::Color::from_rgba8(12, 12, 16, 228)),
         }
         let white = [255, 255, 255, 255];
         let soft = [255, 255, 255, 150];
@@ -227,7 +236,7 @@ fn draw() {
                 render::fill_rounded(pm, (ir.0 - 10.0 * dpi, ir.1 - 8.0 * dpi, icon + 20.0 * dpi, icon + 40.0 * dpi), 14.0 * dpi, [255, 255, 255, 30]);
             }
             match p.icons.get(&a.path) {
-                Some(px) => render::draw_icon(pm, px, ir, 1.0),
+                Some(px) => render::draw_icon(pm, &px, ir, 1.0),
                 None => {
                     if !p.icons.has(&a.path) {
                         missing = true;
@@ -272,12 +281,16 @@ fn load_some_icons() {
         let dpi = ui::dpi_of_monitor(&p.mon);
         p.icons.set_size((96.0 * dpi.min(2.0)) as i32);
         let per = COLS * ROWS;
-        let todo: Vec<String> = p.shown.iter().skip(p.page * per).take(per).map(|a| a.path.clone()).filter(|x| !p.icons.has(x)).take(6).collect();
+        let todo: Vec<String> = p.shown.iter().skip(p.page * per).take(per).map(|a| a.path.clone()).filter(|x| !p.icons.has(x)).collect();
         for t in todo {
             p.icons.load(&t);
         }
+        // la pagina siguiente tambien, para que al pasarla ya esten
+        let next: Vec<String> = p.shown.iter().skip((p.page + 1) * per).take(per).map(|a| a.path.clone()).filter(|x| !p.icons.has(x)).collect();
+        for t in next {
+            p.icons.load(&t);
+        }
     });
-    draw();
 }
 
 fn set_page(page: usize) {
@@ -307,6 +320,10 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
     match msg {
         WM_HOTKEY if wp as i32 == HK_LAUNCHPAD => {
             toggle();
+            0
+        }
+        WM_ICONS_READY => {
+            draw();
             0
         }
         WM_APPS_READY => {

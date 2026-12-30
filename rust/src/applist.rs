@@ -178,36 +178,109 @@ pub fn score(key: &str, q: &str) -> u32 {
     0
 }
 
-// ---------- iconos chicos para listas (se sueltan cuando ya no se usan) ----------
+// ---------- iconos para Launchpad y Spotlight ----------
+// Se cargan en un hilo aparte (antes se cargaban en la misma ventana y la trababan) y se avisa a la ventana
+// cuando hay nuevos. Se guardan por tamaño; cada ventana suelta los suyos un rato despues de cerrarse.
+
+struct IconStore {
+    map: HashMap<(String, i32), Option<Arc<Pixmap>>>,
+    pending: HashSet<(String, i32)>,
+    queue: std::collections::VecDeque<(String, i32, usize, u32)>,
+    worker: bool,
+}
+
+static ICONS: Mutex<Option<IconStore>> = Mutex::new(None);
+
+fn icons_with<R>(f: impl FnOnce(&mut IconStore) -> R) -> Option<R> {
+    let mut g = ICONS.lock().ok()?;
+    let st = g.get_or_insert_with(|| IconStore { map: HashMap::new(), pending: HashSet::new(), queue: Default::default(), worker: false });
+    Some(f(st))
+}
+
+fn icon_worker() {
+    unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+    let mut notify: Vec<(usize, u32)> = Vec::new();
+    let mut since = 0;
+    loop {
+        let job = icons_with(|st| {
+            let j = st.queue.pop_front();
+            if j.is_none() {
+                st.worker = false;
+            }
+            j
+        })
+        .flatten();
+        let Some((path, size, h, m)) = job else { break };
+        let px = shell::image(&path, size).map(crate::icons::trim).map(Arc::new);
+        icons_with(|st| {
+            st.pending.remove(&(path.clone(), size));
+            st.map.insert((path, size), px);
+        });
+        if !notify.contains(&(h, m)) {
+            notify.push((h, m));
+        }
+        since += 1;
+        // se avisa de a varios (un redibujo por cada icono seria mas lento)
+        let more = icons_with(|st| !st.queue.is_empty()).unwrap_or(false);
+        if since >= 8 || !more {
+            for (h, m) in notify.drain(..) {
+                unsafe { PostMessageW(h as HWND, m, 0, 0) };
+            }
+            since = 0;
+        }
+    }
+    for (h, m) in notify {
+        unsafe { PostMessageW(h as HWND, m, 0, 0) };
+    }
+    unsafe { CoUninitialize() };
+}
 
 pub struct IconCache {
-    map: HashMap<String, Option<Pixmap>>,
     size: i32,
+    notify: (usize, u32),
 }
 
 impl IconCache {
     pub fn new(size: i32) -> IconCache {
-        IconCache { map: HashMap::new(), size }
+        IconCache { size, notify: (0, 0) }
     }
+    /// a que ventana avisar (con que mensaje) cuando lleguen iconos
+    pub fn set_notify(&mut self, hwnd: HWND, msg: u32) {
+        self.notify = (hwnd as usize, msg);
+    }
+    /// ya se cargo (o se esta cargando): no hace falta pedirlo otra vez
     pub fn has(&self, path: &str) -> bool {
-        self.map.contains_key(path)
+        let k = (path.to_string(), self.size);
+        icons_with(|st| st.map.contains_key(&k) || st.pending.contains(&k)).unwrap_or(true)
     }
-    pub fn get(&self, path: &str) -> Option<&Pixmap> {
-        self.map.get(path).and_then(|o| o.as_ref())
+    pub fn get(&self, path: &str) -> Option<Arc<Pixmap>> {
+        let k = (path.to_string(), self.size);
+        icons_with(|st| st.map.get(&k).cloned().flatten()).flatten()
     }
+    /// lo pide al hilo de iconos (no espera)
     pub fn load(&mut self, path: &str) {
-        if !self.map.contains_key(path) {
-            let px = shell::image(path, self.size).map(crate::icons::trim);
-            self.map.insert(path.to_string(), px);
+        let (size, (h, m)) = (self.size, self.notify);
+        let spawn = icons_with(|st| {
+            let k = (path.to_string(), size);
+            if st.map.contains_key(&k) || !st.pending.insert(k) {
+                return false;
+            }
+            st.queue.push_back((path.to_string(), size, h, m));
+            !std::mem::replace(&mut st.worker, true)
+        })
+        .unwrap_or(false);
+        if spawn {
+            std::thread::spawn(icon_worker);
         }
     }
     pub fn clear(&mut self) {
-        self.map.clear();
+        let size = self.size;
+        icons_with(|st| st.map.retain(|k, _| k.1 != size));
     }
     pub fn set_size(&mut self, size: i32) {
         if size != self.size {
+            self.clear();
             self.size = size;
-            self.map.clear();
         }
     }
 }

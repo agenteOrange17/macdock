@@ -15,6 +15,7 @@ use crate::{calc, ui, util};
 
 const HK_SPOT: i32 = 7;
 const WM_APPS_READY: u32 = WM_APP + 5;
+const WM_ICONS_READY: u32 = WM_APP + 60;
 const TIMER_ICONS: usize = 1;
 const MAX_ROWS: usize = 8;
 
@@ -98,7 +99,10 @@ fn with<R>(f: impl FnOnce(&mut Spot) -> R) -> Option<R> {
 pub fn create() -> HWND {
     let hwnd = ui::layered_window("MacDockRustSpotlight", proc_, true);
     SPOT.with(|b| {
-        *b.borrow_mut() = Some(Spot { hwnd, open: false, input: LineInput::default(), rows: Vec::new(), sel: 0, icons: IconCache::new(64), surface: None, row_rects: Vec::new(), mon: unsafe { std::mem::zeroed() } })
+        *b.borrow_mut() = Some(Spot { hwnd, open: false, input: LineInput::default(), rows: Vec::new(), sel: 0, icons: IconCache::new(64), surface: None, row_rects: Vec::new(), mon: unsafe { std::mem::zeroed() } });
+        if let Some(s) = b.borrow_mut().as_mut() {
+            s.icons.set_notify(hwnd, WM_ICONS_READY);
+        }
     });
     unsafe {
         if RegisterHotKey(hwnd, HK_SPOT, MOD_ALT | MOD_NOREPEAT, 0x20) == 0 {
@@ -345,7 +349,7 @@ fn draw() {
                 match &r.icon_path {
                     Some(p) => {
                         if let Some(px) = s.icons.get(p) {
-                            render::draw_icon(pm, px, (ix, iy, isz, isz), 1.0);
+                            render::draw_icon(pm, &px, (ix, iy, isz, isz), 1.0);
                         } else if !s.icons.has(p) {
                             missing = true;
                         }
@@ -379,12 +383,11 @@ fn load_some_icons() {
     with(|s| {
         let dpi = ui::dpi_of(s.hwnd);
         s.icons.set_size((64.0 * dpi.min(2.0)) as i32);
-        let paths: Vec<String> = s.rows.iter().filter_map(|r| r.icon_path.clone()).filter(|p| !s.icons.has(p)).take(3).collect();
+        let paths: Vec<String> = s.rows.iter().filter_map(|r| r.icon_path.clone()).filter(|p| !s.icons.has(p)).collect();
         for p in paths {
             s.icons.load(&p);
         }
     });
-    draw();
 }
 
 unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
@@ -398,6 +401,10 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> i
             let sel = with(|s| s.sel).unwrap_or(0);
             recompute();
             with(|s| s.sel = sel.min(s.rows.len().saturating_sub(1)));
+            draw();
+            0
+        }
+        WM_ICONS_READY => {
             draw();
             0
         }
